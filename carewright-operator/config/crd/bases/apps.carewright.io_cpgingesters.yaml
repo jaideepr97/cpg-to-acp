@@ -682,14 +682,14 @@ spec:
                 default: {}
                 description: |-
                   Security configures generated application secrets and experimental local files.
-                  Both behaviors default to enabled; explicitly set individual fields false to opt out.
+                  Application-key generation defaults to enabled; local credential files require explicit opt-in.
                 properties:
                   localCredentialFiles:
-                    default: true
+                    default: false
                     description: |-
                       LocalCredentialFiles copies scoped credentials through
                       NON-SECRET OpenShell provider config into files and process environments.
-                      Defaults to true; set false when using another credential delivery mechanism.
+                      Defaults to false; set true only to opt into this non-secret delivery exception.
                       Experimental; use only with synthetic data in a trusted gateway workspace.
                     type: boolean
                   managedSecrets:

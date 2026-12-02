@@ -119,7 +119,7 @@ type DecisionServiceComponentSpec struct {
 // CarePlanWriterSpec defines the desired state of CarePlanWriter.
 type CarePlanWriterSpec struct {
 	// Security configures generated application secrets and experimental local files.
-	// Both behaviors default to enabled; explicitly set individual fields false to opt out.
+	// Application-key generation defaults to enabled; local credential files require explicit opt-in.
 	// +kubebuilder:default={}
 	// +optional
 	Security *PipelineSecuritySpec `json:"security,omitempty"`

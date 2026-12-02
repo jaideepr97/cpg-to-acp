@@ -147,12 +147,16 @@ Licensed under the Apache License, Version 2.0. See [LICENSE](../LICENSE).
 
 ## Application sessions and credentials
 
-Application-key generation and scoped local provider files are **enabled by
-default**. Set `spec.security.managedSecrets: false` and/or
-`spec.security.localCredentialFiles: false` to opt out. Provider files expose
-keys through a **NON-SECRET** config channel; this remains an experimental
-synthetic-data deployment path. See [Managed application security](docs/managed-application-security.md)
-for defaults, migration, ownership, rotation, and production-security gates.
+Application-key generation is **enabled by default**; local provider files are
+**disabled unless explicitly opted into** with
+`spec.security.localCredentialFiles: true`. The synthetic `jrao-carewright`
+pipeline manifests opt in explicitly. Set `spec.security.managedSecrets: false`
+to supply application keys externally. Provider files expose selected keys through
+a **NON-SECRET** config channel and require review before use. Without them,
+provide another local credential delivery mechanism; key generation alone does
+not make keys available for local validation. See
+[Managed application security](docs/managed-application-security.md) for defaults,
+migration, ownership, rotation, and production-security gates.
 
 
 By default, the operator creates missing built-in application Secrets (`carewright-service-tokens`, `carewright-approval-signing-key`, `carewright-session-signing-key`, and `carewright-ingester-signing-key`) and preserves existing values. Bootstrap defers their creation by default; set `OPERATOR_MANAGED_SECURITY=0` for the legacy script-generation path. Explicit custom Secret names must already exist. It imports credential-only `carewright-service-tokens` and `carewright-approval-signing` OpenShell profiles, granting no endpoint access. Both pipelines reference `spec.serviceTokens`. Writer alone references `spec.approvalSigning` and `spec.sessionSigning`; ingester uses `spec.signing`. Browser signing fields contain plain Secret references. Validate these profiles against the installed gateway before deploying; local gateway validation and cluster runtime probes are not substitutes for each other.

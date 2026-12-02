@@ -68,10 +68,12 @@ they do not connect directly to sandbox workload Pods. `OPENSHELL_SERVICE_PROXY_
 overrides the default Red Hat UBI Nginx image if your cluster needs a mirror.
 
 Application-key creation is deferred to the operator by default
-(`OPERATOR_MANAGED_SECURITY=1`). Both `spec.security.managedSecrets` and
-`spec.security.localCredentialFiles` default to true on pipeline CRs; set either
-explicitly to false to opt out. Provider files expose selected keys via a
-**NON-SECRET** config channel: review [Managed application security](managed-application-security.md)
+(`OPERATOR_MANAGED_SECURITY=1`). On pipeline CRs, `spec.security.managedSecrets`
+defaults to true, while `spec.security.localCredentialFiles` defaults to false.
+The synthetic `jrao-carewright` manifests explicitly enable local files; other
+deployments must supply an alternative local credential delivery mechanism or
+make a deliberate opt-in. Provider files expose selected keys via a **NON-SECRET**
+config channel: review [Managed application security](managed-application-security.md)
 before deployment or upgrade. Set `OPERATOR_MANAGED_SECURITY=0` for legacy
 script-based application-key generation. External LLM/storage credentials are
 not skipped by this setting.

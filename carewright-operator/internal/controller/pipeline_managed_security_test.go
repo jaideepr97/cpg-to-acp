@@ -139,9 +139,11 @@ func TestSecurityDefaultsAndOptOuts(t *testing.T) {
 		spec           *appsv1alpha1.PipelineSecuritySpec
 		managed, files bool
 	}{
-		{"omitted", nil, true, true},
-		{"empty", &appsv1alpha1.PipelineSecuritySpec{}, true, true},
-		{"generation-only-disabled", &appsv1alpha1.PipelineSecuritySpec{ManagedSecrets: ptrTo(false)}, false, true},
+		{"omitted", nil, true, false},
+		{"empty", &appsv1alpha1.PipelineSecuritySpec{}, true, false},
+		{"generation-only-disabled", &appsv1alpha1.PipelineSecuritySpec{ManagedSecrets: ptrTo(false)}, false, false},
+		{"files-opted-in", &appsv1alpha1.PipelineSecuritySpec{LocalCredentialFiles: ptrTo(true)}, true, true},
+		{"external-secrets-with-files", &appsv1alpha1.PipelineSecuritySpec{ManagedSecrets: ptrTo(false), LocalCredentialFiles: ptrTo(true)}, false, true},
 		{"files-only-disabled", &appsv1alpha1.PipelineSecuritySpec{LocalCredentialFiles: ptrTo(false)}, true, false},
 		{"both-disabled", &appsv1alpha1.PipelineSecuritySpec{ManagedSecrets: ptrTo(false), LocalCredentialFiles: ptrTo(false)}, false, false},
 	} {
@@ -171,7 +173,7 @@ func TestSecurityDefaultsAndOptOuts(t *testing.T) {
 	}
 }
 
-func TestDefaultSecurityGeneratesKeysAndFiles(t *testing.T) {
+func TestDefaultSecurityGeneratesKeysWithoutFiles(t *testing.T) {
 	ctx := context.Background()
 	c := fake.NewClientBuilder().WithScheme(securityTestScheme(t)).Build()
 	writer := securityTestWriter()
@@ -179,14 +181,14 @@ func TestDefaultSecurityGeneratesKeysAndFiles(t *testing.T) {
 	if err := preparePipelineSecurity(ctx, c, writer); err != nil {
 		t.Fatal(err)
 	}
-	if writer.Spec.ServiceTokens == nil || componentLocalCredentialRegistration(writer, "patient-data") == nil {
+	if writer.Spec.ServiceTokens == nil || componentLocalCredentialRegistration(writer, "patient-data") != nil {
 		t.Fatal("default security is not functional")
 	}
 	ingester := &appsv1alpha1.CPGIngester{ObjectMeta: metav1.ObjectMeta{Name: "ingester", Namespace: "test"}}
 	if err := preparePipelineSecurity(ctx, c, ingester); err != nil {
 		t.Fatal(err)
 	}
-	if ingester.Spec.ServiceTokens == nil || ingester.Spec.Signing == nil || componentLocalCredentialRegistration(ingester, "ingestion") == nil {
+	if ingester.Spec.ServiceTokens == nil || ingester.Spec.Signing == nil || componentLocalCredentialRegistration(ingester, "ingestion") != nil {
 		t.Fatal("ingester defaults not functional")
 	}
 	disabled := securityTestWriter()

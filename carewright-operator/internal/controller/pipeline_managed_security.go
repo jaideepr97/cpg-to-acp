@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
 
@@ -53,7 +52,7 @@ func pipelineSecurityOptions(owner client.Object) *resolvedPipelineSecurity {
 	default:
 		return nil
 	}
-	options := &resolvedPipelineSecurity{ManagedSecrets: true, LocalCredentialFiles: true}
+	options := &resolvedPipelineSecurity{ManagedSecrets: true, LocalCredentialFiles: false}
 	if spec != nil {
 		if spec.ManagedSecrets != nil {
 			options.ManagedSecrets = *spec.ManagedSecrets
@@ -178,6 +177,10 @@ func pipelineSecurityRevision(ctx context.Context, c client.Client, owner client
 	if _, writer := owner.(*appsv1alpha1.CarePlanWriter); writer && pipelineSecurityOptions(owner).LocalCredentialFiles && approval == nil {
 		return "", fmt.Errorf("local credential files require approvalSigning.secretRef")
 	}
+	localKeys := map[string]bool{}
+	if pipelineSecurityOptions(owner).LocalCredentialFiles {
+		localKeys = pipelineLocalCredentialKeys(owner)
+	}
 	markers := map[string]string{}
 	for name, keys := range pipelineSecurityReferences(owner) {
 		var secret corev1.Secret
@@ -189,7 +192,7 @@ func pipelineSecurityRevision(ctx context.Context, c client.Client, owner client
 			if len(value) == 0 {
 				return "", fmt.Errorf("application Secret %s is missing required key %s", name, key)
 			}
-			if pipelineSecurityOptions(owner).LocalCredentialFiles && (slices.Contains(pipelineTokenKeys(owner), key) || key == approvalSigningKey) {
+			if localKeys[key] {
 				if len(value) != 64 {
 					return "", fmt.Errorf("local credential files require 32-byte hex credentials: %s/%s", name, key)
 				}
@@ -270,7 +273,11 @@ func pipelineConditions(owner client.Object) *[]metav1.Condition {
 
 func markPipelineSecurityReady(owner client.Object) {
 	options := pipelineSecurityOptions(owner)
-	if options == nil || (!options.ManagedSecrets && !options.LocalCredentialFiles) {
+	if options == nil {
+		return
+	}
+	if !options.ManagedSecrets && !options.LocalCredentialFiles {
+		meta.RemoveStatusCondition(pipelineConditions(owner), "SecurityReady")
 		return
 	}
 	meta.SetStatusCondition(pipelineConditions(owner), metav1.Condition{Type: "SecurityReady", Status: metav1.ConditionTrue,

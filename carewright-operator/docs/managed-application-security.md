@@ -1,10 +1,10 @@
 # Draft: operator-managed application credentials
 
 This is an **experimental design** built on the merged application-security and
-standalone SDK changes. **Application-secret generation and local provider-file
-delivery are enabled by default.** Either can be explicitly disabled. The file
+standalone SDK changes. **Application-secret generation is enabled by default;
+local provider-file delivery is disabled unless explicitly opted into.** The file
 mechanism is a NON-SECRET provider-config channel, not protected credential
-injection; this default is intended for the synthetic-data development deployment.
+injection. Enable it only for a reviewed synthetic-data development deployment.
 Do not use it with production clinical data or production keys without a separate
 security review and an approved delivery mechanism.
 
@@ -31,6 +31,9 @@ reconciliation. Application credential failures clear stale `Ready=True` and set
 `SecurityReady=False`; existing running processes are not forcibly revoked by
 that condition alone. `SecurityReady=True` means references were resolved, not
 that OAuth, application authentication, or the workflow has passed a live test.
+When both security options are disabled, reconciliation removes `SecurityReady`,
+including a failure condition from an earlier generation; workload `Ready` is
+tracked independently.
 
 Defaults intentionally retain the existing bootstrap's **namespace-shared trust
 scope**. They have no pipeline controller owner reference: deleting one pipeline
@@ -48,24 +51,40 @@ registry push/pull credentials remain externally provisioned. In particular,
 generating a random SMART client secret is not equivalent to registering it with
 an authorization server.
 
-## Defaults and opt-outs
+## Defaults and explicit opt-in
 
-No `security` block is required. Both pipeline CRs behave as though configured
-with:
+No `security` block is required for application-key generation. Both pipeline CRs
+behave as though configured with:
 
 ```yaml
 spec:
   security:
     managedSecrets: true
-    localCredentialFiles: true
+    localCredentialFiles: false
 ```
 
 Omitting the entire block, supplying `security: {}`, or omitting either individual
-field enables that behavior. The CRD and controller runtime apply the same
-defaults, including for older stored resources that omit these fields. Explicit
-`false` values are preserved, not replaced by defaults.
+field applies these defaults. The CRD and controller runtime agree, including for
+older resources without these fields. Explicit `true` and `false` values survive
+serialization unchanged.
 
-To opt out of both behaviors:
+To enable the non-secret file exception for a synthetic deployment, explicitly
+configure **both** pipeline CRs:
+
+```yaml
+spec:
+  security:
+    localCredentialFiles: true
+```
+
+The `config/overlays/jrao-carewright/` pipeline manifests include that explicit
+opt-in with a synthetic-data warning. Generic samples do not opt in. Without
+file delivery, supply an alternative working local-validation credential
+mechanism; the legacy placeholder-only provider path does not itself make keys
+available for local request validation. Key generation alone does not establish
+working application authentication.
+
+To disable application-security management entirely:
 
 ```yaml
 spec:
@@ -78,11 +97,12 @@ The settings are independent:
 
 - `managedSecrets: false` prevents application-key generation and automatic
   default references. Supply existing application Secret references yourself.
-  File delivery remains enabled unless separately disabled.
-- `localCredentialFiles: false` disables the scoped provider-config/file path
-  and startup loader. Generation remains enabled unless separately disabled.
-  Supply an alternative working local-validation credential mechanism; the
-  legacy placeholder-only provider path does not itself fix local validation.
+  File delivery remains disabled unless explicitly enabled.
+- `localCredentialFiles: true` enables the scoped provider-config/file path and
+  startup loader. Generation remains enabled unless separately disabled; the
+  file mechanism can also use existing externally provisioned application keys.
+- `localCredentialFiles: false` disables file delivery without disabling key
+  generation. It never disables the application's authentication checks.
 
 The default `managedSecrets: true` fills omitted application Secret references
 on the effective in-memory pipeline spec and creates missing built-in default
@@ -91,22 +111,28 @@ eligible for creation. Existing values are never replaced. Explicit **custom**
 Secret references must already exist; the operator does not generate credentials
 in arbitrary externally named Secrets.
 
-The default `localCredentialFiles: true` uses OpenShell's **NON-SECRET**
-provider-config/file mechanism for selected local validation keys. It also works
-with externally supplied service-token / approval-signing references. Those keys
-must contain 64-character hex tokens in this initial implementation. No generated
-key values or resolved provider config are written to the parent CR.
+When explicitly enabled, `localCredentialFiles` uses OpenShell's **NON-SECRET**
+provider-config/file mechanism for selected local validation keys. Only keys in
+the component delivery mapping must contain 64-character hex tokens in this
+initial implementation. BFF receiver/callback tokens and browser-session/ingester
+signing keys stay in Kubernetes Secret-backed environment variables and need only
+be nonempty; existing non-hex values are preserved. No resolved values or provider
+config are written to the parent CR.
 
-Bootstrap now defaults to `OPERATOR_MANAGED_SECURITY=1`, skipping application-key
+Bootstrap defaults to `OPERATOR_MANAGED_SECURITY=1`, skipping application-key
 creation while still provisioning external prerequisites and importing existing
-provider profiles. The operator imports/verifies its local-file profile when
-needed. Set `OPERATOR_MANAGED_SECURITY=0` for legacy script-based application-key
-generation. That switch does not change CR settings: use the explicit `false`
-fields above if the operator should also relinquish generation/file delivery.
+provider profiles. The operator imports/verifies its local-file profile only when
+file delivery is explicitly requested. Set `OPERATOR_MANAGED_SECURITY=0` for
+legacy script-based application-key generation. That switch does not change CR
+settings: explicitly disable `managedSecrets` if the operator should relinquish
+generation as well.
 
-Existing bootstrap-created Secrets are reused unchanged. Before upgrading a
-manually patched installation, follow the migration section below or explicitly
-opt out until a replacement delivery mechanism is in place.
+Existing bootstrap-created Secrets are reused unchanged. Before enabling files
+on a manually patched installation, follow the migration section below. A CR
+stored by an earlier draft may already contain `localCredentialFiles: true` due
+to that draft's API default. A new default does **not** revoke a stored true value;
+review existing CRs and explicitly set it to false where the exception is not
+approved.
 
 ## File/provider path
 
@@ -162,7 +188,7 @@ in its arguments.
 No browser-session/ingester signing keys enter component sandboxes or workflow
 pods. No local-file provider is attached to decision-service or MCP. Existing
 external LLM, object-store, and FHIR providers remain on their existing paths.
-With the default file delivery, the legacy blanket service-token/signing provider attachments are
+With explicitly enabled file delivery, the legacy blanket service-token/signing provider attachments are
 replaced rather than layered on top of the scoped file providers.
 
 ### Security cost of the workaround
@@ -199,8 +225,8 @@ exported provider config payload secret again.
   reconciliation. That is key loss/rekeying, not recovery of the old value;
   protect Secrets with backups and appropriately scoped RBAC.
 
-**Before upgrading** the manually patched test installation (file mode is now
-default-on), remove the
+**Before explicitly enabling file delivery** on the manually patched test
+installation, remove the
 manual credential-loader `command`, `carewright-file-*` `extraProviders`, and
 `CAREWRIGHT_FILE_REVISION` workaround settings from each affected **parent CR**.
 Keep unrelated component overrides/providers. The operator rejects recognized

@@ -65,6 +65,25 @@ func localComponentCredentialKeys(component string) []string {
 	return nil
 }
 
+// Derive format validation from the same component mapping as file delivery.
+// BFF receiver tokens and browser signing keys use secretKeyRef, not this path.
+func pipelineLocalCredentialKeys(owner client.Object) map[string]bool {
+	var components []sandboxComponent
+	switch pipeline := owner.(type) {
+	case *appsv1alpha1.CarePlanWriter:
+		components = carePlanWriterComponents(pipeline, nil)
+	case *appsv1alpha1.CPGIngester:
+		components = cpgIngesterComponents(pipeline)
+	}
+	keys := map[string]bool{}
+	for _, component := range components {
+		for _, key := range localComponentCredentialKeys(component.Name) {
+			keys[key] = true
+		}
+	}
+	return keys
+}
+
 func componentLocalCredentialRegistration(owner client.Object, component string) *appsv1alpha1.SandboxProviderRegistration {
 	options := pipelineSecurityOptions(owner)
 	keys := localComponentCredentialKeys(component)

@@ -767,7 +767,7 @@ fi
 if [[ "$operator_managed_security" == 1 ]]; then
   printf '  spec.security: {managedSecrets: true}\n'
   printf '  Default-named application Secrets are generated/reused; custom references must exist.\n'
-  printf '  Local provider files are enabled by default (NON-SECRET config channel); opt out with spec.security.localCredentialFiles: false.\n'
+  printf '  Local provider files default to disabled; synthetic deployments may explicitly opt in with spec.security.localCredentialFiles: true (NON-SECRET config channel).\n'
 else
   printf '  spec.serviceTokens: {type: carewright-service-tokens, secretRef: {name: carewright-service-tokens}}\n'
   printf '  writer spec.approvalSigning: {type: carewright-approval-signing, secretRef: {name: carewright-approval-signing-key}}\n'

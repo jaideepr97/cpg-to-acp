@@ -11,15 +11,17 @@ import (
 )
 
 var _ = Describe("pipeline security API defaults", func() {
-	It("enables omitted options and preserves independent explicit opt-outs", func() {
+	It("defaults files off and preserves explicit generation and file settings", func() {
 		cases := []struct {
 			name           string
 			security       map[string]interface{}
 			managed, files bool
 		}{
-			{"omitted", nil, true, true},
-			{"empty", map[string]interface{}{}, true, true},
-			{"external-secrets", map[string]interface{}{"managedSecrets": false}, false, true},
+			{"omitted", nil, true, false},
+			{"empty", map[string]interface{}{}, true, false},
+			{"external-secrets", map[string]interface{}{"managedSecrets": false}, false, false},
+			{"files-opted-in", map[string]interface{}{"localCredentialFiles": true}, true, true},
+			{"external-secrets-with-files", map[string]interface{}{"managedSecrets": false, "localCredentialFiles": true}, false, true},
 			{"external-delivery", map[string]interface{}{"localCredentialFiles": false}, true, false},
 			{"disabled", map[string]interface{}{"managedSecrets": false, "localCredentialFiles": false}, false, false},
 		}

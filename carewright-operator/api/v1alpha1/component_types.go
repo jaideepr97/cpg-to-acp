@@ -239,7 +239,7 @@ type SmartClientSpec struct {
 	InternalFHIRBase string `json:"internalFHIRBase,omitempty"`
 }
 
-// PipelineSecuritySpec configures default-on application credential management.
+// PipelineSecuritySpec configures application-key generation and opt-in local files.
 // Neither option provisions external LLM, object-store, or SMART credentials.
 type PipelineSecuritySpec struct {
 	// ManagedSecrets creates missing namespace-shared bootstrap-compatible Secrets.
@@ -250,9 +250,9 @@ type PipelineSecuritySpec struct {
 	ManagedSecrets *bool `json:"managedSecrets,omitempty"`
 	// LocalCredentialFiles copies scoped credentials through
 	// NON-SECRET OpenShell provider config into files and process environments.
-	// Defaults to true; set false when using another credential delivery mechanism.
+	// Defaults to false; set true only to opt into this non-secret delivery exception.
 	// Experimental; use only with synthetic data in a trusted gateway workspace.
-	// +kubebuilder:default=true
+	// +kubebuilder:default=false
 	// +optional
 	LocalCredentialFiles *bool `json:"localCredentialFiles,omitempty"`
 }
