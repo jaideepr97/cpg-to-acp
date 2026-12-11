@@ -3,9 +3,11 @@
 This is the operator-managed deployment path validated in `jrao-carewright` on
 2026-10-22. It is separate from the component Helm/script path in
 [`deploy/README.md`](../../deploy/README.md); do not run both in one namespace.
-The bootstrap below deliberately enables an unauthenticated, plaintext
-*cluster-internal* OpenShell gateway and development MinIO credentials. Do not
-use it for production or real patient data.
+The updated bootstrap uses Kubernetes ServiceAccount JWTs over verified gateway
+TLS, with gateway role checks deliberately disabled, and development MinIO
+credentials. This 0.1.12 authentication rollout is not yet cluster-validated.
+See [the trust boundary and migration prerequisites](openshell-controller-auth.md);
+do not use this development configuration for real patient data.
 
 Run all repository commands from the monorepo root. You need a logged-in
 `oc` session with cluster-admin rights, `helm`, `jq`, `curl`, `openssl`, a
@@ -17,7 +19,6 @@ CR, shell command, or committed manifest.
 ## 1. Bootstrap the external prerequisites
 
 ```sh
-OPENSHELL_DEV_INSECURE=1 \
 LLM_ORIGIN=https://api.enmaas.devshift.net \
 LLM_MODEL=gpt-6-sol \
 LLM_API_KEY_FILE=/absolute/path/to/enmaas-api-key \
@@ -51,10 +52,6 @@ Do not copy any credential values into `extraEnv`.
 ```sh
 oc apply -k carewright-operator/config/crd
 oc apply -k carewright-operator/config/overlays/jrao-carewright
-# Explicit controller opt-in for this development-only plaintext gateway:
-oc -n jrao-carewright set env deployment/carewright-operator-controller-manager \
-  OPENSHELL_AUTH_MODE=none OPENSHELL_DEV_INSECURE=1 \
-  OPENSHELL_GATEWAY_ENDPOINT=http://jrao-carewright-openshell.jrao-carewright.svc.cluster.local:8080
 oc -n jrao-carewright rollout status deployment/carewright-operator-controller-manager --timeout=5m
 oc apply -f carewright-operator/config/overlays/jrao-carewright/careplanwriter.yaml
 oc apply -f carewright-operator/config/overlays/jrao-carewright/cpgingester.yaml
@@ -74,7 +71,7 @@ overlay unchanged.
 | Authorized inference endpoint | Bootstrap `LLM_ORIGIN` / OpenShell `carewright-openai` profile, and both CRs' `spec.llm.url` |
 | Model and timeout | Both CRs' `spec.llm.model` and `spec.llm.requestTimeoutSeconds`; `LLM_MODEL` is only a bootstrap output hint |
 | Artifact store | Bootstrap `ARTIFACT_BUCKET`, `PHI_BUCKET` (if customized), then both CRs' `spec.artifactStore.*` |
-| Gateway | Administrator-configured `OPENSHELL_GATEWAY_ENDPOINT` and development opt-in on the controller; both CRs must select that same gateway |
+| Gateway | Connection ConfigMap, gateway CA and `gateway-serviceaccount` component; both CRs select that HTTPS gateway |
 | Operator watch scope | `WATCH_NAMESPACE` in the operator overlay Deployment |
 | Embedding service | `CarePlanWriter.spec.llmReasoning.embedding.*`; `EMBEDDING_API_KEY: unused` is a non-secret placeholder for the unauthenticated test service |
 
@@ -156,18 +153,18 @@ oc -n jrao-carewright port-forward statefulset/jrao-carewright-openshell 18080:8
 In another terminal from the repository root:
 
 ```sh
-gateway=http://127.0.0.1:18080
+export CAREWRIGHT_NAMESPACE=jrao-carewright
 profile_dir="$(mktemp -d)"
 profile_file="$profile_dir/carewright-openai.yaml"
 sed -e 's/__LLM_HOST__/api.enmaas.devshift.net/' -e 's/__LLM_PORT__/443/' \
   carewright-operator/config/bootstrap/profiles/carewright-openai.yaml.tmpl > "$profile_file"
-version="$(openshell provider profile export carewright-openai \
-  --gateway-endpoint "$gateway" --workspace default -o json | jq -er '.resource_version')"
+version="$(carewright-operator/scripts/openshell-kube-cli.sh provider profile export carewright-openai \
+  --workspace default -o json | jq -er '.resource_version')"
 printf 'resource_version: %s\n' "$version" >> "$profile_file"
-openshell provider profile update carewright-openai --file "$profile_file" \
-  --gateway-endpoint "$gateway" --workspace default
-openshell provider profile export carewright-openai \
-  --gateway-endpoint "$gateway" --workspace default -o json |
+carewright-operator/scripts/openshell-kube-cli.sh provider profile update carewright-openai --file "$profile_file" \
+  --workspace default
+carewright-operator/scripts/openshell-kube-cli.sh provider profile export carewright-openai \
+  --workspace default -o json |
   jq '{id,endpoints}'
 rm -- "$profile_file"
 rmdir -- "$profile_dir"

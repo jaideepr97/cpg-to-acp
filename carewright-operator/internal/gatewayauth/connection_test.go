@@ -29,7 +29,7 @@ import (
 )
 
 func validConfig() Config {
-	return Config{Endpoint: "https://gateway.test:8080", Issuer: "https://issuer.test/realm", ClientID: "controller", Audience: "openshell", ClientSecretFile: "/projected/client-secret"}
+	return Config{Mode: ModeOIDC, Endpoint: "https://gateway.test:8080", Issuer: "https://issuer.test/realm", ClientID: "controller", Audience: "openshell", ClientSecretFile: "/projected/client-secret"}
 }
 
 func TestGatewayConfigFailsClosed(t *testing.T) {
@@ -111,13 +111,14 @@ func TestGatewayAnonymousRequiresExplicitOptIn(t *testing.T) {
 }
 
 func TestGatewayEnvironment(t *testing.T) {
-	for _, name := range []string{"OPENSHELL_GATEWAY_ENDPOINT", "OPENSHELL_OIDC_ISSUER", "OPENSHELL_OIDC_CLIENT_ID", "OPENSHELL_OIDC_AUDIENCE", "OPENSHELL_OIDC_CLIENT_SECRET_FILE", "OPENSHELL_GATEWAY_CA_FILE", "OPENSHELL_OIDC_SCOPES", "OPENSHELL_AUTH_MODE", "OPENSHELL_DEV_INSECURE", "OPENSHELL_GATEWAY_INSECURE"} {
+	for _, name := range []string{"OPENSHELL_SERVICE_ACCOUNT_TOKEN_FILE", "OPENSHELL_GATEWAY_ENDPOINT", "OPENSHELL_OIDC_ISSUER", "OPENSHELL_OIDC_CLIENT_ID", "OPENSHELL_OIDC_AUDIENCE", "OPENSHELL_OIDC_CLIENT_SECRET_FILE", "OPENSHELL_GATEWAY_CA_FILE", "OPENSHELL_OIDC_SCOPES", "OPENSHELL_AUTH_MODE", "OPENSHELL_DEV_INSECURE", "OPENSHELL_GATEWAY_INSECURE"} {
 		t.Setenv(name, "")
 	}
 	if _, err := FromEnvironment(); !errors.Is(err, ErrConfiguration) {
 		t.Fatal("empty configuration did not fail closed")
 	}
 	c := validConfig()
+	t.Setenv("OPENSHELL_AUTH_MODE", ModeOIDC)
 	t.Setenv("OPENSHELL_GATEWAY_ENDPOINT", c.Endpoint)
 	t.Setenv("OPENSHELL_OIDC_ISSUER", c.Issuer)
 	t.Setenv("OPENSHELL_OIDC_CLIENT_ID", c.ClientID)
@@ -390,5 +391,117 @@ func TestGatewayExpiredTokenIsNotSentAfterRenewalFailure(t *testing.T) {
 	}
 	if exchanges.Load() != 1 {
 		t.Fatal("empty secret was sent to the issuer")
+	}
+}
+
+func TestGatewayServiceAccountConfiguration(t *testing.T) {
+	valid := Config{Endpoint: "https://gateway.test:8080", TokenFile: "/projected/token"}
+	for _, change := range []func(*Config){
+		func(c *Config) { c.Endpoint = "http://gateway.test:8080" },
+		func(c *Config) { c.TokenFile = "" },
+		func(c *Config) { c.Issuer = "https://issuer.test" },
+		func(c *Config) { c.Mode = ModeNone; c.DevInsecure = true },
+		func(c *Config) { *c = validConfig(); c.TokenFile = "/projected/token" },
+	} {
+		config := valid
+		change(&config)
+		if _, err := New(config); !errors.Is(err, ErrConfiguration) {
+			t.Fatalf("expected configuration refusal: %v", err)
+		}
+	}
+	for _, name := range []string{"OPENSHELL_AUTH_MODE", "OPENSHELL_GATEWAY_INSECURE", "OPENSHELL_OIDC_ISSUER", "OPENSHELL_OIDC_CLIENT_ID", "OPENSHELL_OIDC_AUDIENCE", "OPENSHELL_OIDC_CLIENT_SECRET_FILE", "OPENSHELL_OIDC_SCOPES"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("OPENSHELL_GATEWAY_ENDPOINT", valid.Endpoint)
+	t.Setenv("OPENSHELL_SERVICE_ACCOUNT_TOKEN_FILE", valid.TokenFile)
+	connection, err := FromEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if connection.config.Mode != ModeServiceAccount {
+		t.Fatal("default is not serviceaccount")
+	}
+	for _, endpoint := range []string{"https://attacker.test", "http://gateway.test:8080"} {
+		if _, err := connection.ClientConfig(endpoint, false); !errors.Is(err, ErrConfiguration) {
+			t.Fatal("untrusted credential destination accepted")
+		}
+	}
+	if _, err := connection.ClientConfig("", true); !errors.Is(err, ErrConfiguration) {
+		t.Fatal("TLS bypass accepted")
+	}
+}
+
+func TestGatewayServiceAccountProjectionRotation(t *testing.T) {
+	directory := t.TempDir()
+	tokenPath := filepath.Join(directory, "token")
+	if err := os.Symlink("..data/token", tokenPath); err != nil {
+		t.Fatal(err)
+	}
+	project := func(generation, value string) {
+		t.Helper()
+		if err := os.Mkdir(filepath.Join(directory, generation), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(directory, generation, "token"), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(generation, filepath.Join(directory, "..next")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(filepath.Join(directory, "..next"), filepath.Join(directory, "..data")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	project("first", "fixture-token-1\n")
+	issuer, _ := newTestIssuer(t)
+	endpoint, caPath, creates := newTestGateway(t, issuer)
+	connection, err := New(Config{Endpoint: endpoint, TokenFile: tokenPath, CAFile: caPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := connection.ClientConfig("", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sdk, err := openshellv1.NewClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sdk.Close() }()
+	create := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := sdk.Sandboxes().Create(ctx, "default", "controller", &openshellv1.SandboxSpec{})
+		return err
+	}
+	if err := create(); err != nil {
+		t.Fatal(err)
+	}
+	project("renewed", "fixture-token-2")
+	headers, err := cfg.Auth.GetRequestMetadata(context.Background())
+	if err != nil || headers["authorization"] != "Bearer fixture-token-2" {
+		t.Fatal("projected generation not reloaded")
+	}
+	if err := create(); err != nil {
+		t.Fatal(err)
+	}
+	project("invalid", "sensitive\nheader")
+	if _, err := cfg.Auth.GetRequestMetadata(context.Background()); err != ErrAuthentication {
+		t.Fatalf("unsafe metadata error: %v", err)
+	}
+	project("empty", "\n")
+	if err := create(); err == nil {
+		t.Fatal("empty file did not fail closed")
+	}
+	if err := os.Remove(tokenPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := create(); err == nil {
+		t.Fatal("missing file reused credential")
+	} else if reason, safe := Failure(err); reason != "GatewayAuthenticationFailed" || safe != ErrAuthentication {
+		t.Fatalf("missing token was not classified safely: %v", err)
+	}
+	if creates.Load() != 2 {
+		t.Fatal("invalid credential reached sandbox handler")
 	}
 }

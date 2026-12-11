@@ -20,8 +20,9 @@ import (
 
 // Supported authentication modes. Anonymous mode also requires a development opt-in.
 const (
-	ModeOIDC = "oidc"
-	ModeNone = "none"
+	ModeServiceAccount = "serviceaccount"
+	ModeOIDC           = "oidc"
+	ModeNone           = "none"
 )
 
 var (
@@ -31,14 +32,15 @@ var (
 	ErrTLS            = errors.New("OpenShell gateway TLS configuration could not be loaded")
 )
 
-// Config contains only administrator-provided connection settings. ClientSecretFile
-// is a projected Secret volume path, NOT a subPath mount or an environment value.
+// Config contains only administrator-provided connection settings. Credential
+// files use whole projected volumes, NOT subPath mounts or environment values.
 type Config struct {
 	Endpoint         string
 	Issuer           string
 	ClientID         string
 	Audience         string
 	ClientSecretFile string
+	TokenFile        string
 	CAFile           string
 	Scopes           []string
 	Mode             string
@@ -46,7 +48,8 @@ type Config struct {
 }
 
 // Connection retains one renewable auth provider across short-lived SDK clients.
-// Settings are fixed for the process lifetime; secret bytes are read on exchange.
+// Settings are fixed for the process lifetime. ServiceAccount token bytes are
+// read per RPC; OIDC client-secret bytes are read on each token exchange.
 type Connection struct {
 	config Config
 	auth   openshellv1.AuthProvider
@@ -64,9 +67,10 @@ func FromEnvironment() (*Connection, error) {
 		ClientID:         os.Getenv("OPENSHELL_OIDC_CLIENT_ID"),
 		Audience:         os.Getenv("OPENSHELL_OIDC_AUDIENCE"),
 		ClientSecretFile: os.Getenv("OPENSHELL_OIDC_CLIENT_SECRET_FILE"),
+		TokenFile:        os.Getenv("OPENSHELL_SERVICE_ACCOUNT_TOKEN_FILE"),
 		CAFile:           os.Getenv("OPENSHELL_GATEWAY_CA_FILE"),
 		Scopes:           strings.Fields(os.Getenv("OPENSHELL_OIDC_SCOPES")),
-		Mode:             envDefault("OPENSHELL_AUTH_MODE", ModeOIDC),
+		Mode:             envDefault("OPENSHELL_AUTH_MODE", ModeServiceAccount),
 		DevInsecure:      os.Getenv("OPENSHELL_DEV_INSECURE") == "1",
 	})
 }
@@ -81,7 +85,7 @@ func envDefault(name, fallback string) string {
 // New validates configuration before any credential can be acquired or sent.
 func New(config Config) (*Connection, error) {
 	if config.Mode == "" {
-		config.Mode = ModeOIDC
+		config.Mode = ModeServiceAccount
 	}
 	endpoint, err := connectionURL(config.Endpoint, true)
 	if err != nil {
@@ -90,7 +94,15 @@ func New(config Config) (*Connection, error) {
 	config.Endpoint = endpoint
 	connection := &Connection{config: config}
 	switch config.Mode {
+	case ModeServiceAccount:
+		if !strings.HasPrefix(endpoint, "https://") || config.TokenFile == "" || config.hasOIDC() {
+			return nil, fmt.Errorf("%w: serviceaccount requires HTTPS and a token file, without OIDC client settings", ErrConfiguration)
+		}
+		connection.auth = projectedTokenAuth{path: config.TokenFile}
 	case ModeOIDC:
+		if config.TokenFile != "" {
+			return nil, fmt.Errorf("%w: OIDC must not discard a ServiceAccount token file", ErrConfiguration)
+		}
 		if !strings.HasPrefix(endpoint, "https://") {
 			return nil, fmt.Errorf("%w: OIDC requires an HTTPS gateway", ErrConfiguration)
 		}
@@ -122,12 +134,12 @@ func New(config Config) (*Connection, error) {
 		if !config.DevInsecure {
 			return nil, fmt.Errorf("%w: anonymous mode requires OPENSHELL_DEV_INSECURE=1", ErrConfiguration)
 		}
-		if config.Issuer != "" || config.ClientID != "" || config.Audience != "" || config.ClientSecretFile != "" || len(config.Scopes) != 0 {
-			return nil, fmt.Errorf("%w: anonymous mode must not discard OIDC settings", ErrConfiguration)
+		if config.hasOIDC() || config.TokenFile != "" {
+			return nil, fmt.Errorf("%w: anonymous mode must not discard credential settings", ErrConfiguration)
 		}
 		connection.auth = openshellv1.NoAuth()
 	default:
-		return nil, fmt.Errorf("%w: supported modes are oidc and none", ErrConfiguration)
+		return nil, fmt.Errorf("%w: supported modes are serviceaccount, oidc, and none", ErrConfiguration)
 	}
 	return connection, nil
 }
@@ -152,6 +164,27 @@ func (c *Connection) ClientConfig(endpoint string, insecure bool) (openshellv1.C
 		config.TLS = &openshellv1.TLSConfig{CAFile: c.config.CAFile}
 	}
 	return config, nil
+}
+
+func (c Config) hasOIDC() bool {
+	return c.Issuer != "" || c.ClientID != "" || c.Audience != "" || c.ClientSecretFile != "" || len(c.Scopes) != 0
+}
+
+// projectedTokenAuth reads the stable projected-volume path on EVERY RPC. Do not
+// resolve/cache symlinks or token bytes: kubelet renews them via atomic swaps.
+// The gateway validates signature, issuer, audience and expiry; no local JWT
+// decoding or token exchange is needed. Missing credentials never become NoAuth.
+type projectedTokenAuth struct{ path string }
+
+func (a projectedTokenAuth) RequireTransportSecurity() bool { return true }
+
+func (a projectedTokenAuth) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
+	data, err := os.ReadFile(a.path)
+	token := strings.TrimSpace(string(data))
+	if err != nil || token == "" || strings.ContainsAny(token, " \t\r\n") {
+		return nil, ErrAuthentication
+	}
+	return map[string]string{"authorization": "Bearer " + token}, nil
 }
 
 func connectionURL(value string, originOnly bool) (string, error) {

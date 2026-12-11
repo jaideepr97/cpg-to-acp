@@ -1,5 +1,14 @@
 # Spike: Kubernetes ServiceAccount tokens for OpenShell controller authentication
 
+> **Decision update — December 11, 2026:** the user selected Kubernetes tokens
+> with gateway role checks disabled and requested reverting the bespoke mTLS
+> implementation. The risk findings below are retained as investigation history,
+> not a deployment prohibition. Production token-file reading is now implemented;
+> current configuration and outstanding acceptance work are documented in
+> [controller authentication](../../carewright-operator/docs/openshell-controller-auth.md).
+> Broad access by any valid issuer/audience identity is explicitly accepted for
+> this implementation; subject-based least privilege remains deferred.
+
 **Date:** December 11, 2026
 
 **Initial scope:** OpenShell gateway **0.1.3**, SDK Go **0.1.9**, temporary Kubernetes

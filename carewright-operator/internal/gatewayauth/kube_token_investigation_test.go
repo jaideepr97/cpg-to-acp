@@ -41,8 +41,8 @@ import (
 
 const investigationAudience = "carewright-openshell-controller"
 
-// This is an investigation, not a supported ServiceAccount controller mode.
-// It must never turn broad issuer trust into an authorization recommendation.
+// Exercises the production token-file provider, including the explicitly accepted
+// broad issuer/audience authority of authentication-only gateway configuration.
 // Run explicitly with a version-checked native gateway and envtest assets.
 func TestGatewayKubeTokenInvestigation(t *testing.T) {
 	binary := os.Getenv("OPENSHELL_GATEWAY_TEST_BINARY")
@@ -51,7 +51,7 @@ func TestGatewayKubeTokenInvestigation(t *testing.T) {
 	}
 	expectedVersion := os.Getenv("OPENSHELL_GATEWAY_TEST_VERSION")
 	if expectedVersion == "" {
-		expectedVersion = "0.1.3"
+		expectedVersion = "0.1.12"
 	}
 	version, err := exec.Command(binary, "--version").CombinedOutput()
 	if err != nil || strings.TrimSpace(string(version)) != "openshell-gateway "+expectedVersion {
@@ -101,7 +101,19 @@ func (f investigationFixture) runMode(t *testing.T, ctx context.Context, mode st
 	endpoint := startInvestigationGateway(t, binary, directory, issuer, config.CAData, mode)
 	tokenPath := filepath.Join(directory, "projected-token")
 	investigationProjectToken(t, tokenPath, controllerToken)
-	sdk := investigationSDK(t, endpoint, directory, investigationFileAuth{path: tokenPath})
+	connection, err := New(Config{Endpoint: endpoint, TokenFile: tokenPath, CAFile: filepath.Join(directory, "server-ca.crt")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := connection.ClientConfig("", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sdk, err := openshellv1.NewClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sdk.Close() })
 	healthContext, healthCancel := context.WithTimeout(ctx, 15*time.Second)
 	defer healthCancel()
 	investigationWaitHealthy(t, healthContext, sdk)
@@ -160,6 +172,7 @@ func (f investigationFixture) runMode(t *testing.T, ctx context.Context, mode st
 		return
 	}
 
+	investigationCLI(t, ctx, endpoint, directory, issuer, tokenPath)
 	f.authOnly(t, ctx, sdk, tokenPath, controllerToken)
 }
 
@@ -177,7 +190,7 @@ func (f investigationFixture) authOnly(t *testing.T, ctx context.Context, sdk *o
 	if _, err := sdk.Workspaces().Create(ctx, "unrelated-accepted", nil); err != nil {
 		t.Fatalf("expected to demonstrate unsafe broad issuer authority: %v", err)
 	}
-	t.Log("BLOCKER: auth-only mode grants unrelated SA management authority, despite distinct subject")
+	t.Log("ACCEPTED LIMITATION: auth-only mode grants unrelated SA management authority, despite distinct subject")
 	renewed := investigationToken(t, ctx, client, "controller", []string{investigationAudience}, "controller-renewed")
 	if renewed == controller {
 		t.Fatal("TokenRequest did not produce a fresh bound token")
@@ -227,18 +240,6 @@ func (f investigationFixture) authOnly(t *testing.T, ctx context.Context, sdk *o
 		t.Fatal("accepted sandbox create did not finish")
 	}
 	investigationWaitSandboxCount(t, ctx, cluster, 0)
-}
-
-// This deliberately reads each RPC. It is test scaffolding, not production code.
-type investigationFileAuth struct{ path string }
-
-func (a investigationFileAuth) RequireTransportSecurity() bool { return true }
-func (a investigationFileAuth) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
-	data, err := os.ReadFile(a.path)
-	if err != nil || strings.TrimSpace(string(data)) == "" {
-		return nil, ErrAuthentication
-	}
-	return map[string]string{"authorization": "Bearer " + strings.TrimSpace(string(data))}, nil
 }
 
 func investigationSDK(t *testing.T, endpoint, directory string, auth openshellv1.AuthProvider) *openshellv1.Client {
@@ -326,6 +327,10 @@ func startInvestigationGateway(t *testing.T, binary, directory, issuer string, i
 	investigationWriteFile(t, filepath.Join(directory, "public.pem"), pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: publicDER}))
 	investigationWriteFile(t, filepath.Join(directory, "kid"), []byte("gateway-test"))
 	investigationWriteFile(t, filepath.Join(directory, "issuer-ca.crt"), issuerCA)
+	issuerTrust := ""
+	if os.Getenv("OPENSHELL_GATEWAY_TEST_VERSION") != "0.1.3" {
+		issuerTrust = fmt.Sprintf("ca_bundle = %q\n", filepath.Join(directory, "issuer-ca.crt"))
+	}
 	adminRole, userRole, rolesClaim := "", "", "roles"
 	if mode != "auth-only" {
 		adminRole = "openshell-admin"
@@ -353,7 +358,7 @@ audience = %q
 roles_claim = %q
 admin_role = %q
 user_role = %q
-[openshell.gateway.gateway_jwt]
+%s[openshell.gateway.gateway_jwt]
 signing_key_path = %q
 public_key_path = %q
 kid_path = %q
@@ -362,7 +367,7 @@ namespace = "gateway-auth-test"
 grpc_endpoint = %q
 sandbox_uid = 10001
 sandbox_gid = 10001
-`, address, filepath.Join(directory, "server.crt"), filepath.Join(directory, "server.key"), issuer, investigationAudience, rolesClaim, adminRole, userRole, filepath.Join(directory, "signing.pem"), filepath.Join(directory, "public.pem"), filepath.Join(directory, "kid"), "https://"+address)
+`, address, filepath.Join(directory, "server.crt"), filepath.Join(directory, "server.key"), issuer, investigationAudience, rolesClaim, adminRole, userRole, issuerTrust, filepath.Join(directory, "signing.pem"), filepath.Join(directory, "public.pem"), filepath.Join(directory, "kid"), "https://"+address)
 	path := filepath.Join(directory, "gateway.toml")
 	investigationWriteFile(t, path, []byte(config))
 	logs, err := os.OpenFile(filepath.Join(directory, "gateway.log"), os.O_CREATE|os.O_WRONLY, 0600)
@@ -370,7 +375,10 @@ sandbox_gid = 10001
 		t.Fatal(err)
 	}
 	command := exec.Command(binary, "--config", path, "--db-url", "sqlite:"+filepath.Join(directory, "gateway.db"))
-	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + directory, "XDG_CONFIG_HOME=" + directory, "XDG_STATE_HOME=" + directory, "KUBECONFIG=" + filepath.Join(directory, "kubeconfig"), "SSL_CERT_FILE=" + filepath.Join(directory, "issuer-ca.crt")}
+	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + directory, "XDG_CONFIG_HOME=" + directory, "XDG_STATE_HOME=" + directory, "KUBECONFIG=" + filepath.Join(directory, "kubeconfig")}
+	if issuerTrust == "" {
+		command.Env = append(command.Env, "SSL_CERT_FILE="+filepath.Join(directory, "issuer-ca.crt"))
+	}
 	command.Stdout, command.Stderr = logs, logs
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
@@ -517,4 +525,56 @@ func investigationProjectToken(t *testing.T, path, token string) {
 	if err := os.Rename(path+".next", path); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// The real release CLI must consume bootstrap tokens without certificates or a
+// persistent profile in the developer's home directory.
+func investigationCLI(t *testing.T, ctx context.Context, endpoint, directory, issuer, tokenPath string) {
+	t.Helper()
+	binary := os.Getenv("OPENSHELL_CLI_TEST_BINARY")
+	if binary == "" {
+		t.Log("CLI integration skipped; set OPENSHELL_CLI_TEST_BINARY")
+		return
+	}
+	root := filepath.Join(directory, "cli-config")
+	library, err := filepath.Abs("../../scripts/lib/openshell-auth.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.CommandContext(ctx, "bash", "-c", `source "$1"; openshell_cli_credentials "$2" "$3" "$4" "$5" "$6"`, "bootstrap-cli", library, root, endpoint, issuer, tokenPath, filepath.Join(directory, "server-ca.crt"))
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("CLI credential preparation: %v: %s", err, output)
+	}
+	run := func(args ...string) []byte {
+		t.Helper()
+		command := exec.CommandContext(ctx, binary, append([]string{"--gateway", "carewright-bootstrap", "--gateway-endpoint", endpoint}, args...)...)
+		command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + directory, "XDG_CONFIG_HOME=" + root, "OPENSHELL_NO_BROWSER=1", "OPENSHELL_GATEWAY_INSECURE=false"}
+		output, err := command.CombinedOutput()
+		if err != nil {
+			t.Fatalf("authenticated CLI profile operation: %v: %s", err, output)
+		}
+		return output
+	}
+	catalog := run("provider", "profile", "list", "--workspace", "default", "-o", "json")
+	var profiles []json.RawMessage
+	if err := json.Unmarshal(catalog, &profiles); err != nil {
+		t.Fatal("CLI catalog changed from bootstrap array contract")
+	}
+	profileSource, err := filepath.Abs("../../config/bootstrap/profiles/carewright-service-tokens.yaml.tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := filepath.Join(directory, "carewright-service-tokens.yaml")
+	investigationWriteFile(t, profile, investigationReadFile(t, profileSource))
+	run("provider", "profile", "lint", "--file", profile, "--workspace", "default")
+	run("provider", "profile", "import", "--file", profile, "--workspace", "default")
+	exported := run("provider", "profile", "export", "carewright-service-tokens", "--workspace", "default", "-o", "json")
+	var imported struct {
+		ID      string `json:"id"`
+		Version int64  `json:"resource_version"`
+	}
+	if err := json.Unmarshal(exported, &imported); err != nil || imported.ID != "carewright-service-tokens" || imported.Version < 1 {
+		t.Fatal("CLI export changed from bootstrap id/resource_version contract")
+	}
+	t.Log("real release CLI authenticated profile list/lint/import/export using isolated token/CA files and no client certificate")
 }

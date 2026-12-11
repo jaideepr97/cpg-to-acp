@@ -241,6 +241,18 @@ Give the spike an explicit effort limit when assigning it. The operator's existi
 
 **Exit test:** a plain pod inside the namespace, outside the allowed caller set, cannot create a sandbox through the gateway (refused, as an authentication failure and not only a network refusal); the controller can; both appear as rows in Track B's access matrix; the operator's Kind CI exercises the authenticated path. Tickets: new under the Track A ticket; narrows the H4 deferral in #48.
 
+**Implementation decision (December 11, 2026):** use projected Kubernetes
+ServiceAccount JWTs with offline issuer/audience validation against gateway
+0.1.12, over verified server TLS. Per explicit user direction, leave gateway
+admin/user role checks disabled and revert the bespoke controller-mTLS path.
+This accepts broad management access for any valid token with that issuer and
+audience; a dedicated audience is not a subject allowlist. Deleted-Pod tokens
+can remain valid at the gateway until JWT expiry. See the
+[operator auth contract](../carewright-operator/docs/openshell-controller-auth.md).
+Native gateway/CLI and API-server evidence is implemented in envtest CI; full
+OpenShift/Kind probes, shared Kind bootstrap and lifecycle acceptance are still
+pending. This decision does **not** mark A3 complete.
+
 #### A4 — Object storage on OpenShift: ODF (new, Nov 5)
 
 **Reported.** Ingestion stored all artifacts in ODF except the DMN tables, whose object names contained spaces; a fix in the ingester assembly step removes the spaces; the writer read path is unconfirmed; none of it is on `main`.

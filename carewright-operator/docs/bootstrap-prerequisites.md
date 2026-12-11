@@ -4,16 +4,19 @@ Run `scripts/bootstrap-prerequisites.sh` **before** installing the
 carewright-operator or creating CPGIngester/CarePlanWriter resources. For the
 full tested sequence, including operator installation and review-gated sample
 runs, see [the OpenShift end-to-end guide](openshift-e2e.md). The script
-is for development OpenShift clusters: it installs OpenShell 0.1.3 with
-unauthenticated plaintext access on its *cluster-internal* Service. Do not use
-this configuration on a shared production cluster.
+is for development OpenShift clusters: it installs OpenShell **0.1.12** with
+verified server TLS and audience-bound Kubernetes ServiceAccount token
+validation. Gateway role checks are deliberately disabled, so any accepted
+issuer/audience token has broad management authority. Do not use this setup
+as a production authorization boundary or with real patient data.
 
-The SandboxRequest controller now defaults to OIDC over verified TLS. The current
-bootstrap has **not** migrated to authenticated gateway provisioning: follow
-[controller authentication](openshell-controller-auth.md) for the explicit
-development controller opt-in, secure client setup, and remaining A3 work.
-Setting `OPENSHELL_DEV_INSECURE=1` on this script does not set it on the operator
-Deployment.
+The SandboxRequest controller defaults to `serviceaccount`; the
+`gateway-serviceaccount` component is enabled in the `jrao-carewright` overlay.
+See [controller authentication](openshell-controller-auth.md) for issuer metadata
+access, the authentication-only decision, replaceable server PKI, vendor-image
+mirrors, CLI use, migration precautions, and remaining A3 acceptance work.
+The new gateway path has native gateway/API-server tests, not a completed
+OpenShift/Kind runtime rollout.
 
 The installer needs `oc`, `helm`, `jq`, `curl`, `openssl`, and cluster-admin
 permissions. It checks for an OpenShift OVN-Kubernetes CNI, a default
@@ -28,7 +31,6 @@ For a fresh namespace, put the LLM key in a local file outside this repository
 and run:
 
 ```sh
-OPENSHELL_DEV_INSECURE=1 \
 LLM_ORIGIN=https://api.enmaas.devshift.net \
 LLM_MODEL=gpt-6-sol \
 LLM_API_KEY_FILE=/private/path/to/llm-api-key \
@@ -61,7 +63,7 @@ image-pull access from `IMAGE_SOURCE_NAMESPACE` if that namespace exists. Provid
 are deliberately not created here: the SandboxRequest controller creates them
 from the referenced Secrets when pipeline CRs use `credentials`.
 
-OpenShell 0.1.3 returns sandbox service URLs below `openshell.localhost`. That
+OpenShell returns sandbox service URLs below `openshell.localhost`. That
 name resolves to loopback in ordinary Pods, so the operator detects the
 bootstrap-managed Service and publishes in-cluster URLs through it. No extra
 operator setting is required. `OPENSHELL_SERVICE_PROXY_URL` can override the
@@ -90,17 +92,25 @@ The script reuses compatible resources on rerun. It updates an existing
 signing settings differ from the bootstrap template. It updates the image of a
 MinIO Deployment it created when `MINIO_IMAGE` changes, but does not replace
 the Deployment, its storage, or the image of a separately managed MinIO
-Deployment. It does not perform a gateway-version migration. When upgrading an
-existing 0.1.1 Helm release to 0.1.3, first back up any sandbox workspace data
-you need and delete the old sandboxes, then upgrade the chart with
-`--reset-then-reuse-values` so the new `gatewayConfig.openshell.version = 2`
-default is included. `--reuse-values` alone can omit that header and prevent
-the gateway from starting. A compatible
-non-Helm OpenShell gateway can be reused without being adopted into Helm; set
-`OPENSHELL_RELEASE` if its name differs from `<namespace>-openshell`. The script
-stops with a conflict message when it cannot safely reuse a resource. The SonataFlow package, channel, and catalog source
-can be overridden with `SONATAFLOW_PACKAGE`, `SONATAFLOW_CHANNEL`, and
-`SONATAFLOW_SOURCE` if auto-discovery does not fit your cluster. The pinned
+Deployment. Gateway settings/version changes require backups, draining both
+sandboxes and SandboxRequests, and `OPENSHELL_MIGRATE_GATEWAY=1`; non-Helm
+gateways require manual migration. Bootstrap uses `--reset-values` and its owned
+values file so stale insecure/mTLS settings are not retained. Gateway,
+supervisor and sandbox runtime images are versioned together; mirror
+`quay.io/carewright/openshell-{gateway,supervisor,sandbox}:0.1.12` before rollout.
+Read the upstream 0.1.12 migration/rollback restrictions before upgrading.
+
+If issuer discovery is not already public, review
+`OPENSHELL_ENABLE_PUBLIC_DISCOVERY=1` (a cluster-wide public-metadata binding,
+not management or token issuance permission). `OPENSHELL_ISSUER_CA_FILE`
+overrides the default Kubernetes API CA for issuer HTTPS. The script exports
+public gateway trust and endpoint ConfigMaps for the operator and service proxy.
+Use `OPENSHELL_TLS_MODE=external` with the resource contract in the auth guide
+to replace development certificate issuance without controller changes.
+
+The SonataFlow package, channel, and catalog source can be overridden with
+`SONATAFLOW_PACKAGE`, `SONATAFLOW_CHANNEL`, and `SONATAFLOW_SOURCE` if
+auto-discovery does not fit your cluster. The pinned
 MinIO image defaults to the public `quay.io/jrao/minio` mirror pinned to an
 `amd64` digest from the `RELEASE.2025-09-07T16-13-09Z` image. Set
 `MINIO_IMAGE` to another pullable image for other architectures or registries;

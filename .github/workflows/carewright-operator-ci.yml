@@ -23,6 +23,8 @@ jobs:
       - name: Gateway authentication transport and status tests
         run: go test -race ./internal/gatewayauth ./internal/controller -run '^TestGateway' -count=1
       - run: make test
+      - name: Kubernetes token authentication against pinned gateway and CLI
+        run: scripts/test-gateway-serviceaccount.sh
 
   lint:
     name: Lint

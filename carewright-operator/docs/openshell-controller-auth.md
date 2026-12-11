@@ -1,195 +1,196 @@
 # SandboxRequest controller authentication to OpenShell
 
-## Implementation status
+## Chosen mechanism and boundary
 
-The controller supports OIDC client credentials over verified TLS, using the
-pinned Go SDK's renewable provider. Anonymous access is **not** a fallback:
-it requires both `OPENSHELL_AUTH_MODE=none` and `OPENSHELL_DEV_INSECURE=1`.
-Missing/invalid secure configuration produces `Ready=False` on SandboxRequests;
-the manager can continue serving its other controllers.
+The operator bootstrap pins **OpenShell 0.1.12** (latest stable verified on
+December 11, 2026). The Go SDK remains at v0.1.9; the management RPCs exercised
+by the token tests work with 0.1.12, but this is not a complete workload-runtime
+compatibility certification.
 
-**A3 is not complete yet.** The existing prerequisite bootstrap still provisions
-an explicitly insecure development gateway. A coordinated gateway/bootstrap
-migration and a real, pinned-gateway authentication-refusal CI test are still
-required. Do not treat the development bootstrap as a secure installation by
-adding this controller configuration alone.
+The default controller mode is `serviceaccount`: kubelet projects a short-lived,
+Pod-bound Kubernetes ServiceAccount JWT with audience
+`carewright-openshell-controller`. The SDK rereads its stable file path on **every
+RPC**, including after projected-volume symlink swaps. No controller client
+certificate, client secret, token exchange, Keycloak, or additional token issuer
+is needed. Missing/empty/unreadable token files fail closed; the gateway validates
+signature, issuer, audience, and expiration through OIDC discovery/JWKS.
 
-## Security boundary
+**Deliberate authentication-only decision (December 11, 2026): gateway role
+checks are disabled.** Both `admin_role` and `user_role` are empty. This is not
+controller-only authorization: **any valid JWT from that issuer with the expected
+audience can exercise broad management authority**, including workspace and
+sandbox creation and provider/profile management. Kubernetes RoleBindings do
+not add gateway roles. Never map `aud` to gateway roles: token audiences are
+caller-requested, not privilege grants. Subject-to-role mapping/allowlisting
+is deferred, not implicitly implemented by this change.
 
-The administrator configures exactly one gateway endpoint for a controller
-process. A request may omit `spec.gateway.endpoint` or repeat that endpoint;
-it cannot redirect the controller's credentials elsewhere. Scheme, host, and
-port must match (a trailing slash and DNS-host case are normalized). URL
-credentials, paths, queries, and fragments are rejected. `gateway.name` is not
-supported. These restrictions also cover cleanup of historical gateway locations
-stored in status: moving a controller to a different gateway requires draining
-its old requests first, not forwarding credentials to arbitrary old endpoints.
+Restrict who can create Pods with privileged ServiceAccounts, mint tokens through
+`serviceaccounts/token`, read credentials, modify controller Pods/configuration,
+and reach gateway management. An audience narrows intended token recipients;
+it is not a ServiceAccount allowlist. A compromised workload's ordinary API
+server token normally has a different audience, but a workload able to obtain
+a valid gateway-audience token is not separated by gateway authorization.
+The real-gateway tests explicitly demonstrate this limitation with an unrelated
+ServiceAccount; their administrator mints the test tokens, not an arbitrary Pod.
 
-Authenticated requests cannot set `spec.gateway.insecure=true`.
-`OPENSHELL_GATEWAY_INSECURE=true` is rejected in all modes. A custom gateway CA
-is supplied through `OPENSHELL_GATEWAY_CA_FILE`; certificate verification is
-never bypassed. HTTPS remains verified in explicit anonymous mode too.
+The gateway performs **offline JWT validation**, not management TokenReview.
+Deleting a bound Pod invalidates its token at Kubernetes TokenReview but does
+not immediately revoke it at this gateway. Use short lifetimes (600 seconds
+requested in the projection), account for issuer clock skew/expiry policy, and
+contain token exposure. Projected-token renewal is kubelet's responsibility;
+file-generation replacement is tested, actual kubelet renewal remains an
+in-cluster validation item.
 
-This authenticates sandbox lookup/create/delete, provider registration and
-cleanup, profile imports, and service exposure. It does not change Kubernetes
-RBAC, application authentication, LLM credentials, or supervisor identities.
+## Architecture and TLS
 
-## Gateway and identity-provider prerequisites
-
-Provision these **outside the current development bootstrap**:
-
-1. A gateway with TLS enabled and the Service DNS name in the certificate SANs.
-   Configure HTTPS-only TLS (`server.tls.enableMtls=false`) when using OIDC
-   without transport client certificates. Preserve the gateway's separate
-   sandbox/supervisor JWT authentication.
-2. Set `server.auth.allowUnauthenticatedUsers=false`, configure the OIDC issuer
-   and API-resource audience, and disable mTLS-user fallback unless explicitly
-   designed and reviewed. Configure both admin and user role names and the roles
-   claim. Leaving the role names empty is authentication-only mode, which is
-   too broad for this deployment.
-3. A dedicated confidential client/service identity, distinct from bootstrap and
-   human administrator identities. Tokens must contain the issuer, audience,
-   subject, expiry, and configured user role. Authorize the stable token `sub`
-   as **admin of the controller's workspace**, not platform administrator.
-   Sandbox creation needs workspace-user access, but provider creation/updates
-   and profile imports need workspace-admin access.
-4. If scope enforcement is enabled, grant the controller's required
-   `sandbox:read`, `sandbox:write`, `provider:read`, and `provider:write` scopes,
-   plus `config:write` when requests select automatic approval mode;
-   validate these against every operation in a real-gateway test before rollout.
-5. HTTPS discovery and token endpoints trusted by the controller's system roots.
-   The pinned SDK does not expose a per-provider custom HTTP trust option.
-   For a private issuer CA, install a combined system/issuer CA bundle before
-   process startup (for example using `SSL_CERT_FILE`). The gateway's issuer
-   trust must also be configured separately. Gateway trust does not implicitly
-   authorize an issuer, or vice versa.
-
-Do not mint a gateway API key just because the SDK has `StaticToken()`: that
-helper sends a bearer token; it does not configure gateway validation. Sandbox
-bootstrap ServiceAccount tokens are not general controller credentials.
-
-## Controller deployment
-
-The optional `config/components/gateway-oidc` Kustomize component mounts the
-client Secret and gateway CA without embedding secret values in manifests.
-Add it to a copy of your operator deployment overlay:
-
-```yaml
-components:
-  - ../../components/gateway-oidc
+```mermaid
+flowchart LR
+    API["Kubernetes API server / SA issuer"] -->|"Pod-bound TokenRequest"| K["kubelet"]
+    K -->|"renewed projected token file"| C["SandboxRequest controller"]
+    C -->|"HTTPS + Bearer JWT"| G["OpenShell gateway 0.1.12"]
+    G -->|"HTTPS discovery + public JWKS"| API
+    G -->|"Kubernetes API: sandbox resources"| API
+    CLI["Administrative CLI: short-lived bootstrap SA token"] -->|"verified HTTPS / port-forward"| G
+    P["Sandbox service proxy: no management token"] -->|"verified HTTPS; service routes only"| G
+    S["Supervisor: separate gateway sandbox JWT identity"] --> G
+    CA["Chart development PKI or external server PKI"] -->|"server certificate / public trust bundle"| G
+    CA -->|"public gateway trust only"| C
 ```
 
-Adjust the relative path for your overlay directory. In the operator namespace,
-create administrator-managed resources:
+Server-verified TLS remains mandatory for controller bearer credentials. Removing
+mTLS does **not** remove server TLS. `server.disableTls=false`,
+`server.tls.enableMtls=false`, and `openshell.gateway.mtls_auth.enabled=false`;
+anonymous user management is explicitly disabled. A CA is still needed for
+server trust, but it is not a new controller identity issuer. The chart's
+certificate hook supplies development server PKI and sandbox JWT signing keys.
+The upstream hook also creates a client TLS Secret used by its sandbox trust
+contract; the controller receives no client certificate/key and the gateway
+does not enable mTLS-user authentication. Existing old mTLS Secrets are not
+automatically deleted by a source-code revert; inventory them before cleanup.
 
-- ConfigMap `carewright-openshell-connection`: keys `endpoint` (HTTPS origin),
-  `issuer` (HTTPS issuer), `client-id`, `audience`, and optionally `scopes`
-  (space-separated).
-- Secret `carewright-openshell-controller-auth`: key `client-secret`.
-- ConfigMap `carewright-openshell-gateway-ca`: key `ca.crt` (PEM trust bundle).
+Production provisioning may replace the script completely. Supply the same
+connection ConfigMap, public gateway CA, token projection and gateway OIDC/TLS
+settings; **no controller logic changes**. The external-PKI bootstrap mode
+`OPENSHELL_TLS_MODE=external` disables chart issuance and requires existing:
 
-Create the client Secret from a private local file or your approved secret
-manager; do not put its value in YAML, shell arguments, CRs, logs, or Git.
-For example, with a file containing the client secret:
+- `<release>-server-tls`: `tls.crt`, `tls.key`, `ca.crt`; certificate SANs cover
+  the gateway Service FQDN and `127.0.0.1` if using the default port-forward CLI.
+- `<release>-client-tls`: the upstream sandbox TLS/trust Secret, including the
+  correct server `ca.crt`; management mTLS stays disabled.
+- `<release>-jwt-keys`: `signing.pem`, `public.pem`, `kid` for the gateway's separate
+  sandbox JWT issuer. These are not Kubernetes token-signing keys.
+
+Use chart/cert-manager integration or your platform PKI for lifecycle automation.
+Restart the gateway when changing its server certificate, issuer trust or OIDC
+configuration; hot reload is not assumed. The controller reloads its gateway CA
+on new per-operation SDK clients. Rotate trust with overlapping bundles and then
+rotate server leaves; do not use an insecure verification bypass.
+
+## Bootstrap and controller deployment
+
+`scripts/bootstrap-prerequisites.sh` configures issuer discovery from the cluster,
+trusted issuer HTTPS, audience validation, no anonymous management, and no role
+checks. It uses the 0.1.12 chart at
+`oci://quay.io/ai-openshell/charts/openshell`. Gateway, supervisor and sandbox
+runtime images are pinned together under `quay.io/carewright/openshell-{gateway,supervisor,sandbox}:0.1.12`.
+**Mirror those vendor images before deployment**; the script does not publish
+registry content and the local native-binary tests do not prove those mirrors
+are available. For example, using an already-authenticated registry workstation:
 
 ```sh
-oc -n YOUR_NAMESPACE create secret generic carewright-openshell-controller-auth \
-  --from-file=client-secret=/absolute/private/path/client-secret
+for image in gateway supervisor sandbox; do
+  skopeo copy --all "docker://quay.io/ai-openshell/$image:0.1.12" \
+    "docker://quay.io/carewright/openshell-$image:0.1.12"
+done
 ```
 
-Equivalent environment settings for custom deployment tooling:
+The gateway must reach the issuer's discovery/JWKS URLs without credentials.
+If your cluster does not already publish them, explicitly review and opt into
+`OPENSHELL_ENABLE_PUBLIC_DISCOVERY=1`. This creates a cluster-scoped binding of
+`system:service-account-issuer-discovery` to `system:unauthenticated`: **public
+metadata/verification keys only**, not minting rights. Remove the binding
+`<release>-issuer-discovery` when no longer needed; it affects the whole cluster,
+not just the namespace. Discovery checks use anonymous impersonation, not the
+bootstrap administrator's credentials. Default issuer trust is the namespace's
+`kube-root-ca.crt`; override `OPENSHELL_ISSUER_CA_FILE` when the issuer HTTPS
+endpoint uses a different CA. Separately review issuer/JWKS reachability from
+the gateway network and any cross-origin JWKS allowlist required by the issuer.
 
-| Environment variable | Meaning |
-| --- | --- |
-| `OPENSHELL_AUTH_MODE` | `oidc` (default), or explicit development-only `none` |
-| `OPENSHELL_GATEWAY_ENDPOINT` | Required administrator-approved gateway origin |
-| `OPENSHELL_OIDC_ISSUER` | Required HTTPS issuer in OIDC mode |
-| `OPENSHELL_OIDC_CLIENT_ID` | Required confidential-client ID |
-| `OPENSHELL_OIDC_AUDIENCE` | Required API-resource audience, not necessarily the client ID |
-| `OPENSHELL_OIDC_CLIENT_SECRET_FILE` | Required mounted Secret file path |
-| `OPENSHELL_OIDC_SCOPES` | Optional space-separated requested scopes |
-| `OPENSHELL_GATEWAY_CA_FILE` | Optional PEM gateway CA file; otherwise system trust |
-| `OPENSHELL_DEV_INSECURE` | Must equal `1` to acknowledge anonymous development mode |
+Include `config/components/gateway-serviceaccount` in the deployment overlay
+(already enabled in `config/overlays/jrao-carewright`). It mounts:
 
-Connection configuration is initialized once on first use and requires a
-controller restart when endpoint, issuer, audience, scopes, or mode changes.
-Do not change these via a CR. Apply the environment configuration before
-creating SandboxRequests; retrying cannot repair invalid process configuration.
+- ConfigMap `carewright-openshell-connection`, key `endpoint`: HTTPS origin;
+- ConfigMap `carewright-openshell-gateway-ca`, key `ca.crt`: public PEM trust;
+- a dedicated `serviceAccountToken` projection, audience
+  `carewright-openshell-controller`, lifetime 600 seconds, whole-volume mount
+  without `subPath`. The controller retains its separate Kubernetes API token.
 
-## Renewal and rotation
-
-One renewable auth provider is retained across per-operation SDK connections.
-Tokens stay in memory and are reused until the SDK's pre-expiry renewal window.
-Each exchange reads the client secret from the projected file again. Mount the
-**whole Secret volume**, never a `subPath` or startup environment value.
-
-Rotate by updating the Kubernetes Secret and keeping old/new client secrets
-valid at the identity provider during projection and token-renewal overlap.
-Existing unexpired tokens remain usable until renewal; secret rotation does not
-revoke already-issued tokens. If acquisition/renewal fails, the controller never
-falls back to anonymous access. A previously cached valid token can still be
-used until renewal is due; an expired token is not sent after failed renewal.
-
-Gateway CA files are re-read when SDK connections are constructed. Issuer system
-trust roots may be cached by Go and need a process restart for rotation. Trust
-rotation and server certificate expiry/revocation need their own rollout plan;
-they are not equivalent to client-secret rotation.
-
-## Status and diagnostics
-
-| Ready condition reason | Meaning |
-| --- | --- |
-| `GatewayConfigurationInvalid` | Missing configuration, unsupported mode, untrusted request endpoint, or TLS bypass requested |
-| `GatewayTLSConfigurationInvalid` | SDK could not load its TLS configuration/CA |
-| `GatewayAuthenticationFailed` | Token acquisition/discovery failure or gateway authentication refusal |
-| `GatewayPermissionDenied` | Authenticated caller lacks the required authorization |
-
-These errors return sanitized messages to both status and controller-runtime's
-error logger. Other SDK status messages are also suppressed. Local credential
-profile handling preserves authentication error classification without exposing
-its sensitive payload. Runtime TLS handshake/connectivity failures can surface
-under operation-level reasons with a sanitized SDK error code; a timeout is not
-an authentication refusal.
-
-## Development bootstrap compatibility
-
-The existing development bootstrap does not configure an issuer or authenticated
-CLI. To use it intentionally with this controller version, set the **controller
-Deployment's** environment as well as the bootstrap invocation's opt-in:
+Custom deployment environment:
 
 ```sh
-oc -n YOUR_NAMESPACE set env deployment/carewright-operator-controller-manager \
-  OPENSHELL_AUTH_MODE=none OPENSHELL_DEV_INSECURE=1 \
-  OPENSHELL_GATEWAY_ENDPOINT=http://YOUR_RELEASE.YOUR_NAMESPACE.svc.cluster.local:8080
+OPENSHELL_AUTH_MODE=serviceaccount
+OPENSHELL_GATEWAY_ENDPOINT=https://RELEASE.NAMESPACE.svc.cluster.local:8080
+OPENSHELL_SERVICE_ACCOUNT_TOKEN_FILE=/var/run/carewright/openshell-token/token
+OPENSHELL_GATEWAY_CA_FILE=/var/run/carewright/openshell-trust/ca.crt
 ```
 
-These are not secure deployment settings. Remove stale `OPENSHELL_OIDC_*` and
-`OPENSHELL_GATEWAY_INSECURE` values before selecting anonymous mode; the
-controller refuses contradictory configuration. The bootstrap invocation's
-environment does not automatically reach the controller Deployment.
+No token is stored in an environment variable, CR, Helm value, or Git. A CR may
+omit `spec.gateway.endpoint` or repeat the administrator-configured origin; it
+cannot redirect credentials. This restriction also covers cleanup through old
+status locations: drain requests before moving gateways. `gateway.name` is not
+supported. Authenticated requests must set `insecure=false` (the Go zero default);
+`OPENSHELL_GATEWAY_INSECURE=true` is always rejected. TLS configuration errors and gateway
+authentication/permission failures produce safe SandboxRequest status reasons:
+`GatewayTLSConfigurationInvalid`, `GatewayAuthenticationFailed`, and
+`GatewayPermissionDenied`; invalid settings use `GatewayConfigurationInvalid`.
+Other controllers can continue running when OpenShell configuration is missing.
 
-## Caller inventory and remaining A3 work
+For existing Helm releases, settings/version changes require drained sandboxes
+**and** SandboxRequests, backups, and `OPENSHELL_MIGRATE_GATEWAY=1`. Non-Helm
+releases require manual migration. OpenShell 0.1.12 requires matching supervisors;
+rollback to older lease-based gateways after new installation records are
+written has upstream limitations. Do not assume `helm rollback` reverses data
+migrations. No live gateway upgrade has been performed by this implementation.
 
-| Caller/path | Required follow-up |
+## Callers and compatibility modes
+
+| Caller | Management authentication / boundary |
 | --- | --- |
-| SandboxRequest controller | OIDC/TLS client implemented; validate against real pinned gateway |
-| Bootstrap `ensure_openshell()` and compatibility checks | Install/verify TLS and issuer/audience/roles; safely migrate existing releases |
-| Bootstrap `ensure_profiles()` CLI | Separate authenticated bootstrap identity, verified TLS through port-forward, workspace creation/membership setup |
-| Bootstrap sandbox-service Nginx proxy | Verified HTTPS upstream and gateway CA mount; do not give it controller management tokens |
-| Gateway sandbox supervisors | Preserve existing sandbox JWT flow and test TLS connectivity |
-| Legacy `deploy/setup/setup-openshell.sh`, component OpenShell scripts, `deploy/lib.sh`, router, verification/loaders | Separate deployment contract and older gateway version; inventory/migrate explicitly rather than silently modifying it |
-| Human CLI clients | Authenticate independently; do not reuse the controller's client secret |
+| SandboxRequest controller (create/get/delete, provider/profile registration, exposure and cleanup) | Renewable projected ServiceAccount bearer token; verified TLS |
+| Bootstrap profile setup | Separate `<release>-bootstrap` SA; fresh 10-minute token per CLI invocation; isolated temporary CLI state; no Kubernetes RoleBindings granted to that SA |
+| Human CLI over port-forward | `scripts/openshell-kube-cli.sh`; administrator must already have TokenRequest permission; not a new human authorization model |
+| In-cluster service proxy | No management token; HTTPS upstream with server CA verification; only virtual-host application routes; application auth and NetworkPolicy still required |
+| Sandbox supervisors | Existing separate gateway-minted sandbox JWT/bootstrap flow; not controller management credentials |
+| Health/readiness/metrics | Separate listeners; not proof of management access; restrict exposure |
+| Legacy root `deploy/` scripts, routers and other installations | **Not migrated**; separate deployment contract; their authentication must be inventoried before claiming project-wide closure |
 
-CI protocol tests exercise TLS, actual SDK gRPC refusal, OIDC acquisition,
-pre-expiry renewal, projected-file secret rotation, token reuse across client
-instances, permission denial, untrusted certificate refusal, endpoint binding,
-and sanitized controller status. They use fixtures, **not** a production JWT
-validator. Run with `go test -race ./internal/gatewayauth ./internal/controller
--run '^TestGateway' -count=1` from the operator module.
+The optional `oidc` controller mode still supports the earlier renewable
+client-credentials provider using `config/components/gateway-oidc` and
+`OPENSHELL_OIDC_{ISSUER,CLIENT_ID,AUDIENCE,CLIENT_SECRET_FILE,SCOPES}`. Select it
+explicitly; do not combine its component/settings with `serviceaccount`.
+Issuer HTTPS must be trusted by its SDK HTTP transport (system trust or an
+administrator-installed combined CA bundle). The default bootstrap does not
+provision an external OAuth client or token endpoint.
 
-The A3 exit test still must install the pinned real gateway and trusted test
-issuer; prove signed valid/invalid/expired/wrong-audience token handling,
-workspace permissions, authorized create/delete, and refusal from a reachable
-unauthorized caller. Require `Unauthenticated` (gRPC 16) or, for a valid identity
-without access, `PermissionDenied` (gRPC 7). NetworkPolicy timeouts, mocks alone,
-and TLS failures do not satisfy that exit test.
+Explicit anonymous development mode remains available only with
+`OPENSHELL_AUTH_MODE=none` **and** `OPENSHELL_DEV_INSECURE=1`; credential settings
+cannot silently be discarded. Bootstrap no longer provisions that mode.
+
+## Evidence and remaining A3 work
+
+`scripts/test-gateway-serviceaccount.sh` downloads checksum-verified pinned native
+gateway/CLI binaries, renders the real Helm chart, and runs the production SDK
+auth provider against a real temporary Kubernetes API server. CI runs it in the
+envtest job. Tests cover authentication refusal (gRPC `Unauthenticated`, not a
+network timeout), invalid signature/audience/token format, projected-file
+replacement and failure, authenticated CLI profile list/lint/import/export, accepted controller
+sandbox persistence and rollback, broad unrelated-SA access, and offline
+revocation limits. Role-enabled/unsafe-audience-mapping cases remain as regression
+evidence, not the selected gateway configuration.
+
+**A3 is not closed.** The native test creates an AgentSandbox CR but has no
+AgentSandbox controller/workload; it is not a running-sandbox lifecycle test.
+Full deployed-controller lifecycle, real in-namespace refusal probes in both
+OpenShift and Kind, actual kubelet renewal, shared Kind bootstrap, vendor image
+mirror availability, and Track B matrix evidence remain rollout work. Do not
+count the existing HTTP-only access-matrix probe as a gRPC authentication test.
