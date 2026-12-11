@@ -8,6 +8,13 @@ is for development OpenShift clusters: it installs OpenShell 0.1.3 with
 unauthenticated plaintext access on its *cluster-internal* Service. Do not use
 this configuration on a shared production cluster.
 
+The SandboxRequest controller now defaults to OIDC over verified TLS. The current
+bootstrap has **not** migrated to authenticated gateway provisioning: follow
+[controller authentication](openshell-controller-auth.md) for the explicit
+development controller opt-in, secure client setup, and remaining A3 work.
+Setting `OPENSHELL_DEV_INSECURE=1` on this script does not set it on the operator
+Deployment.
+
 The installer needs `oc`, `helm`, `jq`, `curl`, `openssl`, and cluster-admin
 permissions. It checks for an OpenShift OVN-Kubernetes CNI, a default
 StorageClass, and a logged-in `oc` session. A different CNI is allowed only

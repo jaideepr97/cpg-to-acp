@@ -20,6 +20,8 @@ jobs:
         with:
           go-version-file: carewright-operator/go.mod
           cache-dependency-path: carewright-operator/go.sum
+      - name: Gateway authentication transport and status tests
+        run: go test -race ./internal/gatewayauth ./internal/controller -run '^TestGateway' -count=1
       - run: make test
 
   lint:

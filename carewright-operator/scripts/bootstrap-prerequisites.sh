@@ -747,6 +747,10 @@ ensure_sonataflow_platform
 ensure_image_pull
 
 log 'Prerequisites are ready. Install carewright-operator next.'
+printf '\nDevelopment-only controller environment (not inherited from this script):\n'
+printf '  OPENSHELL_AUTH_MODE=none OPENSHELL_DEV_INSECURE=1\n'
+printf '  OPENSHELL_GATEWAY_ENDPOINT=http://%s.%s.svc.cluster.local:8080\n' "$release" "$namespace"
+printf '  See docs/openshell-controller-auth.md for the authenticated controller path.\n'
 printf '\nPipeline CR inputs:\n'
 printf '  spec.sandbox.gateway.endpoint: http://%s.%s.svc.cluster.local:8080\n' "$release" "$namespace"
 printf '  spec.sandbox.gateway.insecure: true\n'

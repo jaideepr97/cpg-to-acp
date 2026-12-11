@@ -4,6 +4,8 @@ The operator deploys the CPG Ingester and Care Plan Writer pipelines on OpenShif
 
 Run the commands below from the **CareWright monorepo root**. They target `jrao-carewright`; to use another namespace, copy the [operator overlay](config/overlays/jrao-carewright) and change its namespace, `WATCH_NAMESPACE`, and namespace-qualified service URLs before applying it. Keep this operator-managed path separate from the component `deploy/` scripts in the same namespace. You need `oc` logged in with cluster-admin access, plus `helm`, `jq`, `curl`, `openssl`, a default StorageClass, and OpenShift OVN-Kubernetes. This bootstrap uses development MinIO credentials and an unauthenticated, cluster-internal OpenShell gateway; do not use it for production or real patient data.
 
+The controller defaults to authenticated OIDC/TLS connections; this walkthrough explicitly opts into anonymous development mode. See [controller authentication](docs/openshell-controller-auth.md) for secure client configuration and the remaining gateway/bootstrap migration work.
+
 ## 1. Install the prerequisites
 
 Keep your Enmaas API key in a local file **outside the repository**. Pass its absolute path, not the key itself:
@@ -25,6 +27,10 @@ The script creates or reuses the namespace, Agent Sandbox and SonataFlow operato
 ```sh
 oc apply -k carewright-operator/config/crd
 oc apply -k carewright-operator/config/overlays/jrao-carewright
+# Explicit controller opt-in for this development-only plaintext gateway:
+oc -n jrao-carewright set env deployment/carewright-operator-controller-manager \
+  OPENSHELL_AUTH_MODE=none OPENSHELL_DEV_INSECURE=1 \
+  OPENSHELL_GATEWAY_ENDPOINT=http://jrao-carewright-openshell.jrao-carewright.svc.cluster.local:8080
 oc -n jrao-carewright rollout status deployment/carewright-operator-controller-manager --timeout=5m
 ```
 
