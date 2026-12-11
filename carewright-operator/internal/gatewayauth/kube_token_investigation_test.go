@@ -43,16 +43,21 @@ const investigationAudience = "carewright-openshell-controller"
 
 // This is an investigation, not a supported ServiceAccount controller mode.
 // It must never turn broad issuer trust into an authorization recommendation.
-// Run explicitly with the pinned native gateway and envtest assets.
+// Run explicitly with a version-checked native gateway and envtest assets.
 func TestGatewayKubeTokenInvestigation(t *testing.T) {
 	binary := os.Getenv("OPENSHELL_GATEWAY_TEST_BINARY")
 	if binary == "" {
-		t.Skip("set OPENSHELL_GATEWAY_TEST_BINARY to investigate the real 0.1.3 gateway")
+		t.Skip("set OPENSHELL_GATEWAY_TEST_BINARY to investigate a real gateway")
+	}
+	expectedVersion := os.Getenv("OPENSHELL_GATEWAY_TEST_VERSION")
+	if expectedVersion == "" {
+		expectedVersion = "0.1.3"
 	}
 	version, err := exec.Command(binary, "--version").CombinedOutput()
-	if err != nil || strings.TrimSpace(string(version)) != "openshell-gateway 0.1.3" {
-		t.Fatal("investigation requires the pinned 0.1.3 binary")
+	if err != nil || strings.TrimSpace(string(version)) != "openshell-gateway "+expectedVersion {
+		t.Fatalf("investigation requires explicitly selected gateway %s", expectedVersion)
 	}
+	t.Logf("investigating gateway %s with real Kubernetes-issued tokens", expectedVersion)
 	cluster, config := investigationCluster(t)
 	client, err := kubernetes.NewForConfig(config)
 	if err != nil {

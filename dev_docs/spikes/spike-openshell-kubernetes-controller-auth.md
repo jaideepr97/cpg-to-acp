@@ -2,9 +2,12 @@
 
 **Date:** December 11, 2026
 
-**Scope:** OpenShell gateway **0.1.3**, SDK Go **0.1.9**, temporary Kubernetes
+**Initial scope:** OpenShell gateway **0.1.3**, SDK Go **0.1.9**, temporary Kubernetes
 **1.33** API server (envtest). No live-cluster changes. No production controller,
 bootstrap, mTLS configuration, or CI workflow changes.
+
+**Latest-release follow-up:** gateway **0.1.12**, also tested on December 11;
+the same authorization gap was reproduced. See the follow-up below.
 
 ## Decision summary
 
@@ -176,3 +179,70 @@ separate review, fail-closed coverage and tests for all controller operations.
 - [Kubernetes sandbox TokenReview](https://github.com/ai-openshell/openshell/blob/v0.1.3/crates/openshell-driver-kubernetes/src/driver.rs)
 - [Gateway interceptor contract](https://github.com/ai-openshell/openshell/blob/v0.1.3/proto/gateway_interceptor.proto)
 - [Kubernetes ServiceAccount administration](https://kubernetes.io/docs/reference/access-authn-authz/service-accounts-admin/)
+
+
+## Latest stable release follow-up — December 11, 2026
+
+The upstream `releases/latest` API reports **v0.1.12**, published
+**December 8, 2026 at 21:06:04 UTC**, as the latest non-prerelease release.
+The recent-release list was also checked: its rolling `dev` entry is a
+prerelease, not a newer stable version. This is a dated observation, not a
+claim that 0.1.12 will remain the latest release.
+
+The checksum-verified native macOS ARM64 **0.1.12** gateway was tested against
+the same real API-server issuer and negative authorization cases, using the
+existing **0.1.9** Go SDK. The 0.1.12 archive checksum was:
+
+```text
+5b38d9f77a8ed0eee448dea8d2266dae0f4bbc880f6769e7604bf595c93ef6cc
+openshell-gateway-aarch64-apple-darwin.tar.gz
+```
+
+The investigation harness now accepts `OPENSHELL_GATEWAY_TEST_VERSION`, default
+`0.1.3`, and requires the binary's reported version to match exactly. For this
+follow-up the command was:
+
+```sh
+OPENSHELL_GATEWAY_TEST_BINARY=/absolute/path/to/openshell-gateway-0.1.12 \
+OPENSHELL_GATEWAY_TEST_VERSION=0.1.12 \
+KUBEBUILDER_ASSETS=/absolute/path/to/kubernetes-1.33-assets \
+go test -race ./internal/gatewayauth \
+  -run '^TestGatewayKubeTokenInvestigation$' -count=1 -v -timeout=4m
+```
+
+All assertions reproduced under race detection:
+
+| Check | Gateway 0.1.3 | Gateway 0.1.12 |
+| --- | --- | --- |
+| Real projected-token identity accepted | Yes | Yes |
+| Anonymous create / wrong audience / invalid signature rejected | Yes | Yes |
+| Per-RPC token file replacement accepted | Yes | Yes |
+| Normal roles policy rejects role-less controller | Yes | Yes |
+| Authentication-only policy admits unrelated correctly audience-bound SA | Yes | Yes |
+| `aud`-as-role workaround permits admin-role injection | Yes | Yes |
+| Offline token accepted after bound Pod deletion, despite TokenReview rejection | Yes | Yes |
+| Authenticated create reaches AgentSandbox CR, then expected envtest workload limitation | Yes | Yes |
+
+The 0.1.12 tagged source still extracts role arrays and requires the configured
+admin/user roles. `OidcConfig` adds a useful issuer-specific `ca_bundle` option,
+but no built-in ServiceAccount-subject-to-role mapping was found in that
+configuration. Upgrading to this release **does not by itself resolve the
+identity-to-permission integration gap** we tested.
+
+The deployment pin is still **0.1.3**; no upgrade or mTLS rollback was performed.
+The successful SDK calls here establish only compatibility of the exercised
+investigation RPCs, not a complete SDK/gateway compatibility certification.
+A real upgrade needs a separate gateway/chart/supervisor compatibility review:
+0.1.12's release notes require coordinated gateway/supervisor upgrades for the
+new application-ingress route-report protocol and describe rollback limitations
+once newer installation records are written.
+
+Primary follow-up sources:
+
+- [Upstream latest stable release metadata](https://api.github.com/repos/ai-openshell/openshell/releases/latest)
+- [Recent releases, including prerelease flags](https://api.github.com/repos/ai-openshell/openshell/releases?per_page=10)
+- [0.1.12 release and upgrade notes](https://github.com/ai-openshell/openshell/releases/tag/v0.1.12)
+- [0.1.12 gateway checksums](https://github.com/ai-openshell/openshell/releases/download/v0.1.12/openshell-gateway-checksums-sha256.txt)
+- [0.1.12 OIDC configuration](https://github.com/ai-openshell/openshell/blob/v0.1.12/crates/openshell-core/src/config.rs)
+- [0.1.12 JWT/role extraction](https://github.com/ai-openshell/openshell/blob/v0.1.12/crates/openshell-server/src/auth/oidc.rs)
+- [0.1.12 role enforcement](https://github.com/ai-openshell/openshell/blob/v0.1.12/crates/openshell-server/src/auth/authz.rs)
