@@ -29,7 +29,7 @@ import (
 )
 
 func validConfig() Config {
-	return Config{Endpoint: "https://gateway.test:8080", Issuer: "https://issuer.test/realm", ClientID: "controller", Audience: "openshell", ClientSecretFile: "/projected/client-secret"}
+	return Config{Mode: ModeOIDC, Endpoint: "https://gateway.test:8080", Issuer: "https://issuer.test/realm", ClientID: "controller", Audience: "openshell", ClientSecretFile: "/projected/client-secret"}
 }
 
 func TestGatewayConfigFailsClosed(t *testing.T) {
@@ -111,13 +111,14 @@ func TestGatewayAnonymousRequiresExplicitOptIn(t *testing.T) {
 }
 
 func TestGatewayEnvironment(t *testing.T) {
-	for _, name := range []string{"OPENSHELL_GATEWAY_ENDPOINT", "OPENSHELL_OIDC_ISSUER", "OPENSHELL_OIDC_CLIENT_ID", "OPENSHELL_OIDC_AUDIENCE", "OPENSHELL_OIDC_CLIENT_SECRET_FILE", "OPENSHELL_GATEWAY_CA_FILE", "OPENSHELL_OIDC_SCOPES", "OPENSHELL_AUTH_MODE", "OPENSHELL_DEV_INSECURE", "OPENSHELL_GATEWAY_INSECURE"} {
+	for _, name := range []string{"OPENSHELL_GATEWAY_ENDPOINT", "OPENSHELL_OIDC_ISSUER", "OPENSHELL_OIDC_CLIENT_ID", "OPENSHELL_OIDC_AUDIENCE", "OPENSHELL_OIDC_CLIENT_SECRET_FILE", "OPENSHELL_GATEWAY_CA_FILE", "OPENSHELL_OIDC_SCOPES", "OPENSHELL_AUTH_MODE", "OPENSHELL_DEV_INSECURE", "OPENSHELL_GATEWAY_INSECURE", "OPENSHELL_MTLS_CERT_FILE", "OPENSHELL_MTLS_KEY_FILE"} {
 		t.Setenv(name, "")
 	}
 	if _, err := FromEnvironment(); !errors.Is(err, ErrConfiguration) {
 		t.Fatal("empty configuration did not fail closed")
 	}
 	c := validConfig()
+	t.Setenv("OPENSHELL_AUTH_MODE", ModeOIDC)
 	t.Setenv("OPENSHELL_GATEWAY_ENDPOINT", c.Endpoint)
 	t.Setenv("OPENSHELL_OIDC_ISSUER", c.Issuer)
 	t.Setenv("OPENSHELL_OIDC_CLIENT_ID", c.ClientID)

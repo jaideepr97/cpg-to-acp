@@ -3,9 +3,13 @@
 This is the operator-managed deployment path validated in `jrao-carewright` on
 2026-10-22. It is separate from the component Helm/script path in
 [`deploy/README.md`](../../deploy/README.md); do not run both in one namespace.
-The bootstrap below deliberately enables an unauthenticated, plaintext
-*cluster-internal* OpenShell gateway and development MinIO credentials. Do not
-use it for production or real patient data.
+The bootstrap now defaults to an mTLS-authenticated gateway with development
+certificate issuance, alongside development MinIO credentials. The mTLS update
+has pinned-gateway/envtest coverage but has not yet been revalidated as a full
+live OpenShift deployment. See [the authentication architecture and migration
+steps](openshell-controller-auth.md) before upgrading an existing namespace.
+Development issuance and credentials are not a production-ready patient-data
+configuration.
 
 Run all repository commands from the monorepo root. You need a logged-in
 `oc` session with cluster-admin rights, `helm`, `jq`, `curl`, `openssl`, a
@@ -17,7 +21,6 @@ CR, shell command, or committed manifest.
 ## 1. Bootstrap the external prerequisites
 
 ```sh
-OPENSHELL_DEV_INSECURE=1 \
 LLM_ORIGIN=https://api.enmaas.devshift.net \
 LLM_MODEL=gpt-6-sol \
 LLM_API_KEY_FILE=/absolute/path/to/enmaas-api-key \
@@ -51,10 +54,7 @@ Do not copy any credential values into `extraEnv`.
 ```sh
 oc apply -k carewright-operator/config/crd
 oc apply -k carewright-operator/config/overlays/jrao-carewright
-# Explicit controller opt-in for this development-only plaintext gateway:
-oc -n jrao-carewright set env deployment/carewright-operator-controller-manager \
-  OPENSHELL_AUTH_MODE=none OPENSHELL_DEV_INSECURE=1 \
-  OPENSHELL_GATEWAY_ENDPOINT=http://jrao-carewright-openshell.jrao-carewright.svc.cluster.local:8080
+# The overlay mounts the dedicated controller identity and gateway trust.
 oc -n jrao-carewright rollout status deployment/carewright-operator-controller-manager --timeout=5m
 oc apply -f carewright-operator/config/overlays/jrao-carewright/careplanwriter.yaml
 oc apply -f carewright-operator/config/overlays/jrao-carewright/cpgingester.yaml
@@ -74,7 +74,7 @@ overlay unchanged.
 | Authorized inference endpoint | Bootstrap `LLM_ORIGIN` / OpenShell `carewright-openai` profile, and both CRs' `spec.llm.url` |
 | Model and timeout | Both CRs' `spec.llm.model` and `spec.llm.requestTimeoutSeconds`; `LLM_MODEL` is only a bootstrap output hint |
 | Artifact store | Bootstrap `ARTIFACT_BUCKET`, `PHI_BUCKET` (if customized), then both CRs' `spec.artifactStore.*` |
-| Gateway | Administrator-configured `OPENSHELL_GATEWAY_ENDPOINT` and development opt-in on the controller; both CRs must select that same gateway |
+| Gateway | mTLS component, controller TLS Secret and gateway CA ConfigMap; both CRs must select that same HTTPS gateway |
 | Operator watch scope | `WATCH_NAMESPACE` in the operator overlay Deployment |
 | Embedding service | `CarePlanWriter.spec.llmReasoning.embedding.*`; `EMBEDDING_API_KEY: unused` is a non-secret placeholder for the unauthenticated test service |
 

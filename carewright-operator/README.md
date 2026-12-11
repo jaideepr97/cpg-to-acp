@@ -11,7 +11,6 @@ The controller defaults to authenticated OIDC/TLS connections; this walkthrough 
 Keep your Enmaas API key in a local file **outside the repository**. Pass its absolute path, not the key itself:
 
 ```sh
-OPENSHELL_DEV_INSECURE=1 \
 LLM_ORIGIN=https://api.enmaas.devshift.net \
 LLM_MODEL=gpt-6-sol \
 LLM_API_KEY_FILE=/absolute/path/to/enmaas-api-key \
@@ -27,10 +26,7 @@ The script creates or reuses the namespace, Agent Sandbox and SonataFlow operato
 ```sh
 oc apply -k carewright-operator/config/crd
 oc apply -k carewright-operator/config/overlays/jrao-carewright
-# Explicit controller opt-in for this development-only plaintext gateway:
-oc -n jrao-carewright set env deployment/carewright-operator-controller-manager \
-  OPENSHELL_AUTH_MODE=none OPENSHELL_DEV_INSECURE=1 \
-  OPENSHELL_GATEWAY_ENDPOINT=http://jrao-carewright-openshell.jrao-carewright.svc.cluster.local:8080
+# The overlay mounts the dedicated controller identity and gateway trust.
 oc -n jrao-carewright rollout status deployment/carewright-operator-controller-manager --timeout=5m
 ```
 
@@ -55,8 +51,8 @@ metadata:
 spec:
   sandbox:
     gateway:
-      endpoint: http://jrao-carewright-openshell.jrao-carewright.svc.cluster.local:8080
-      insecure: true
+      endpoint: https://jrao-carewright-openshell.jrao-carewright.svc.cluster.local:8080
+      insecure: false
     workspace: default
   artifactStore:
     url: http://minio.jrao-carewright.svc.cluster.local:9000

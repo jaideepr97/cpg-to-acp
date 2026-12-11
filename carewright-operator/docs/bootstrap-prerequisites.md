@@ -4,16 +4,17 @@ Run `scripts/bootstrap-prerequisites.sh` **before** installing the
 carewright-operator or creating CPGIngester/CarePlanWriter resources. For the
 full tested sequence, including operator installation and review-gated sample
 runs, see [the OpenShift end-to-end guide](openshift-e2e.md). The script
-is for development OpenShift clusters: it installs OpenShell 0.1.3 with
-unauthenticated plaintext access on its *cluster-internal* Service. Do not use
-this configuration on a shared production cluster.
+is for development OpenShift clusters. By default it installs OpenShell 0.1.3
+with verified TLS and management-client certificate authentication, using separate
+development server and client CAs. It does not require an OIDC provider.
 
-The SandboxRequest controller now defaults to OIDC over verified TLS. The current
-bootstrap has **not** migrated to authenticated gateway provisioning: follow
-[controller authentication](openshell-controller-auth.md) for the explicit
-development controller opt-in, secure client setup, and remaining A3 work.
-Setting `OPENSHELL_DEV_INSECURE=1` on this script does not set it on the operator
-Deployment.
+Use the `gateway-mtls` operator Kustomize component (included in the
+`jrao-carewright` overlay). Bootstrap settings are not automatically inherited
+by the controller Deployment. For production, preprovision certificate Secrets
+using your PKI and set `OPENSHELL_PKI_MODE=external`: no controller logic changes.
+See [controller authentication](openshell-controller-auth.md) for the resource
+contract, issuance boundaries, renewal, privilege limitations, and migration.
+Development issuance is not an automated production certificate lifecycle.
 
 The installer needs `oc`, `helm`, `jq`, `curl`, `openssl`, and cluster-admin
 permissions. It checks for an OpenShift OVN-Kubernetes CNI, a default
@@ -28,7 +29,6 @@ For a fresh namespace, put the LLM key in a local file outside this repository
 and run:
 
 ```sh
-OPENSHELL_DEV_INSECURE=1 \
 LLM_ORIGIN=https://api.enmaas.devshift.net \
 LLM_MODEL=gpt-6-sol \
 LLM_API_KEY_FILE=/private/path/to/llm-api-key \
@@ -71,7 +71,9 @@ The proxy accepts `/<sandbox>--<service>/...`, restores the gateway's virtual
 Host header, and forwards to the OpenShell gateway Service. It has no public
 Route. A NetworkPolicy limits callers to operator-managed pipeline Pods and
 OpenShell supervisors. Requests still traverse the gateway and supervisor;
-they do not connect directly to sandbox workload Pods. `OPENSHELL_SERVICE_PROXY_IMAGE`
+they do not connect directly to sandbox workload Pods. The proxy verifies the
+gateway server certificate and has only its public CA, never management-client
+credentials. Its workload-facing HTTP hop remains cluster-internal. `OPENSHELL_SERVICE_PROXY_IMAGE`
 overrides the default Red Hat UBI Nginx image if your cluster needs a mirror.
 
 Application-key creation is deferred to the operator by default
@@ -96,7 +98,8 @@ you need and delete the old sandboxes, then upgrade the chart with
 `--reset-then-reuse-values` so the new `gatewayConfig.openshell.version = 2`
 default is included. `--reuse-values` alone can omit that header and prevent
 the gateway from starting. A compatible
-non-Helm OpenShell gateway can be reused without being adopted into Helm; set
+non-Helm plaintext OpenShell gateway can only be reused in explicit development
+anonymous mode (`OPENSHELL_AUTH_MODE=none OPENSHELL_DEV_INSECURE=1`); set
 `OPENSHELL_RELEASE` if its name differs from `<namespace>-openshell`. The script
 stops with a conflict message when it cannot safely reuse a resource. The SonataFlow package, channel, and catalog source
 can be overridden with `SONATAFLOW_PACKAGE`, `SONATAFLOW_CHANNEL`, and

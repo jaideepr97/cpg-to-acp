@@ -23,6 +23,10 @@ jobs:
       - name: Gateway authentication transport and status tests
         run: go test -race ./internal/gatewayauth ./internal/controller -run '^TestGateway' -count=1
       - run: make test
+      - name: Pinned gateway mTLS enforcement (real binary and Kubernetes API)
+        run: bash scripts/test-gateway-mtls.sh
+      - name: Bootstrap PKI and rendering contracts
+        run: bash scripts/test-openshell-pki.sh
 
   lint:
     name: Lint
