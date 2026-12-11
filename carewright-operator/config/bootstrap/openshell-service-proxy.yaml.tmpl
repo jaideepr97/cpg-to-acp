@@ -33,8 +33,7 @@ data:
           proxy_request_buffering off;
           proxy_buffering off;
           proxy_read_timeout 300s;
-          proxy_pass __GATEWAY_SCHEME__://openshell_gateway;
-          __GATEWAY_TLS_CONFIG__
+          proxy_pass http://openshell_gateway;
         }
         location / { return 404; }
       }
@@ -88,19 +87,12 @@ spec:
               readOnly: true
             - name: tmp
               mountPath: /tmp
-            - name: gateway-ca
-              mountPath: /etc/openshell-gateway-ca
-              readOnly: true
       volumes:
         - name: config
           configMap:
             name: openshell-service-proxy
         - name: tmp
           emptyDir: {}
-        - name: gateway-ca
-          configMap:
-            name: carewright-openshell-gateway-ca
-            optional: __CA_OPTIONAL__
 ---
 apiVersion: v1
 kind: Service

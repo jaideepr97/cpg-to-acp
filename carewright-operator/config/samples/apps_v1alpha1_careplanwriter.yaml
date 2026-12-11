@@ -24,9 +24,8 @@ spec:
     scopes: launch openid fhirUser patient/*.read user/Practitioner.read
   sandbox:
     gateway:
-      # Must match the administrator-configured HTTPS endpoint; or omit it.
-      endpoint: https://openshell.openshell.svc.cluster.local:8080
-      insecure: false
+      endpoint: http://openshell.openshell.svc.cluster.local:8080
+      insecure: true
     workspace: default
   artifactStore:
     managed:

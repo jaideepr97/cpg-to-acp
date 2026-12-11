@@ -21,10 +21,9 @@ import (
 
 func gatewayEnvironment(t *testing.T) {
 	t.Helper()
-	for _, name := range []string{"OPENSHELL_GATEWAY_ENDPOINT", "OPENSHELL_OIDC_ISSUER", "OPENSHELL_OIDC_CLIENT_ID", "OPENSHELL_OIDC_AUDIENCE", "OPENSHELL_OIDC_CLIENT_SECRET_FILE", "OPENSHELL_GATEWAY_CA_FILE", "OPENSHELL_OIDC_SCOPES", "OPENSHELL_AUTH_MODE", "OPENSHELL_DEV_INSECURE", "OPENSHELL_GATEWAY_INSECURE", "OPENSHELL_MTLS_CERT_FILE", "OPENSHELL_MTLS_KEY_FILE"} {
+	for _, name := range []string{"OPENSHELL_GATEWAY_ENDPOINT", "OPENSHELL_OIDC_ISSUER", "OPENSHELL_OIDC_CLIENT_ID", "OPENSHELL_OIDC_AUDIENCE", "OPENSHELL_OIDC_CLIENT_SECRET_FILE", "OPENSHELL_GATEWAY_CA_FILE", "OPENSHELL_OIDC_SCOPES", "OPENSHELL_AUTH_MODE", "OPENSHELL_DEV_INSECURE", "OPENSHELL_GATEWAY_INSECURE"} {
 		t.Setenv(name, "")
 	}
-	t.Setenv("OPENSHELL_AUTH_MODE", "oidc")
 	t.Setenv("OPENSHELL_GATEWAY_ENDPOINT", "https://gateway.test:8080")
 	t.Setenv("OPENSHELL_OIDC_ISSUER", "https://issuer.test/realm")
 	t.Setenv("OPENSHELL_OIDC_CLIENT_ID", "controller")
@@ -110,23 +109,5 @@ func TestGatewayLocalCredentialSanitizerPreservesAuthClassification(t *testing.T
 	reason, err := gatewayauth.Failure(safe)
 	if reason != "GatewayAuthenticationFailed" || err == nil || strings.Contains(safe.Error(), "sensitive") {
 		t.Fatalf("auth classification lost: %v", safe)
-	}
-}
-
-func TestGatewayMTLSFactorySanitizesMissingCertificate(t *testing.T) {
-	gatewayEnvironment(t)
-	for _, name := range []string{"OPENSHELL_OIDC_ISSUER", "OPENSHELL_OIDC_CLIENT_ID", "OPENSHELL_OIDC_AUDIENCE", "OPENSHELL_OIDC_CLIENT_SECRET_FILE"} {
-		t.Setenv(name, "")
-	}
-	t.Setenv("OPENSHELL_AUTH_MODE", "mtls")
-	t.Setenv("OPENSHELL_MTLS_CERT_FILE", "/missing/sensitive-client-certificate")
-	t.Setenv("OPENSHELL_MTLS_KEY_FILE", "/missing/sensitive-client-key")
-	_, err := (&SDKOpenShellClientFactory{}).NewClient(appsv1alpha1.SandboxGatewaySpec{})
-	if !errors.Is(err, gatewayauth.ErrTLS) || strings.Contains(err.Error(), "sensitive") {
-		t.Fatalf("unsafe mTLS configuration failure: %v", err)
-	}
-	reason, safe := gatewayauth.Failure(err)
-	if reason != "GatewayTLSConfigurationInvalid" || safe == nil {
-		t.Fatalf("mTLS failure lost status classification: %s %v", reason, safe)
 	}
 }

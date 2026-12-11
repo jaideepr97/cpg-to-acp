@@ -6,12 +6,10 @@ package gatewayauth
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -23,7 +21,6 @@ import (
 // Supported authentication modes. Anonymous mode also requires a development opt-in.
 const (
 	ModeOIDC = "oidc"
-	ModeMTLS = "mtls"
 	ModeNone = "none"
 )
 
@@ -42,8 +39,6 @@ type Config struct {
 	ClientID         string
 	Audience         string
 	ClientSecretFile string
-	CertificateFile  string
-	KeyFile          string
 	CAFile           string
 	Scopes           []string
 	Mode             string
@@ -70,10 +65,8 @@ func FromEnvironment() (*Connection, error) {
 		Audience:         os.Getenv("OPENSHELL_OIDC_AUDIENCE"),
 		ClientSecretFile: os.Getenv("OPENSHELL_OIDC_CLIENT_SECRET_FILE"),
 		CAFile:           os.Getenv("OPENSHELL_GATEWAY_CA_FILE"),
-		CertificateFile:  os.Getenv("OPENSHELL_MTLS_CERT_FILE"),
-		KeyFile:          os.Getenv("OPENSHELL_MTLS_KEY_FILE"),
 		Scopes:           strings.Fields(os.Getenv("OPENSHELL_OIDC_SCOPES")),
-		Mode:             envDefault("OPENSHELL_AUTH_MODE", ModeMTLS),
+		Mode:             envDefault("OPENSHELL_AUTH_MODE", ModeOIDC),
 		DevInsecure:      os.Getenv("OPENSHELL_DEV_INSECURE") == "1",
 	})
 }
@@ -88,7 +81,7 @@ func envDefault(name, fallback string) string {
 // New validates configuration before any credential can be acquired or sent.
 func New(config Config) (*Connection, error) {
 	if config.Mode == "" {
-		config.Mode = ModeMTLS
+		config.Mode = ModeOIDC
 	}
 	endpoint, err := connectionURL(config.Endpoint, true)
 	if err != nil {
@@ -98,9 +91,6 @@ func New(config Config) (*Connection, error) {
 	connection := &Connection{config: config}
 	switch config.Mode {
 	case ModeOIDC:
-		if config.CertificateFile != "" || config.KeyFile != "" {
-			return nil, fmt.Errorf("%w: OIDC must not discard mTLS settings", ErrConfiguration)
-		}
 		if !strings.HasPrefix(endpoint, "https://") {
 			return nil, fmt.Errorf("%w: OIDC requires an HTTPS gateway", ErrConfiguration)
 		}
@@ -128,22 +118,16 @@ func New(config Config) (*Connection, error) {
 			return nil, ErrConfiguration
 		}
 		connection.auth = auth
-	case ModeMTLS:
-		if err := config.validateMTLS(); err != nil {
-			return nil, err
-		}
-		// mTLS supplies identity at the TLS layer; no bearer metadata is sent.
-		connection.auth = openshellv1.NoAuth()
 	case ModeNone:
 		if !config.DevInsecure {
 			return nil, fmt.Errorf("%w: anonymous mode requires OPENSHELL_DEV_INSECURE=1", ErrConfiguration)
 		}
-		if config.hasOIDC() || config.CertificateFile != "" || config.KeyFile != "" {
+		if config.Issuer != "" || config.ClientID != "" || config.Audience != "" || config.ClientSecretFile != "" || len(config.Scopes) != 0 {
 			return nil, fmt.Errorf("%w: anonymous mode must not discard OIDC settings", ErrConfiguration)
 		}
 		connection.auth = openshellv1.NoAuth()
 	default:
-		return nil, fmt.Errorf("%w: supported modes are oidc, mtls, and none", ErrConfiguration)
+		return nil, fmt.Errorf("%w: supported modes are oidc and none", ErrConfiguration)
 	}
 	return connection, nil
 }
@@ -164,53 +148,10 @@ func (c *Connection) ClientConfig(endpoint string, insecure bool) (openshellv1.C
 		}
 	}
 	config := openshellv1.Config{Address: c.config.Endpoint, Auth: c.auth}
-	if c.config.CAFile != "" || c.config.Mode == ModeMTLS {
+	if c.config.CAFile != "" {
 		config.TLS = &openshellv1.TLSConfig{CAFile: c.config.CAFile}
 	}
-	if c.config.Mode == ModeMTLS {
-		cert, key, err := c.config.certificateSnapshot()
-		if err != nil {
-			return openshellv1.Config{}, err
-		}
-		config.TLS.CertFile, config.TLS.KeyFile = cert, key
-	}
 	return config, nil
-}
-
-func (c Config) hasOIDC() bool {
-	return c.Issuer != "" || c.ClientID != "" || c.Audience != "" || c.ClientSecretFile != "" || len(c.Scopes) != 0
-}
-
-func (c Config) validateMTLS() error {
-	if !strings.HasPrefix(c.Endpoint, "https://") {
-		return fmt.Errorf("%w: mTLS requires an HTTPS gateway", ErrConfiguration)
-	}
-	if c.CertificateFile == "" || c.KeyFile == "" {
-		return fmt.Errorf("%w: mTLS requires certificate and private-key files", ErrConfiguration)
-	}
-	if c.hasOIDC() {
-		return fmt.Errorf("%w: mTLS must not discard OIDC settings", ErrConfiguration)
-	}
-	return nil
-}
-
-// certificateSnapshot follows projected Secret symlinks for each new connection.
-// The SDK receives resolved generation paths, not links that may change between
-// its certificate and key reads. A concurrent generation swap/mismatched pair
-// fails closed and is retried on reconciliation; no old credential is retained.
-func (c Config) certificateSnapshot() (string, string, error) {
-	cert, err := filepath.EvalSymlinks(c.CertificateFile)
-	if err != nil {
-		return "", "", ErrTLS
-	}
-	key, err := filepath.EvalSymlinks(c.KeyFile)
-	if err != nil {
-		return "", "", ErrTLS
-	}
-	if _, err := tls.LoadX509KeyPair(cert, key); err != nil {
-		return "", "", ErrTLS
-	}
-	return cert, key, nil
 }
 
 func connectionURL(value string, originOnly bool) (string, error) {
