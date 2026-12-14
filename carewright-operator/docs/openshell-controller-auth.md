@@ -38,8 +38,8 @@ Deleting a bound Pod invalidates its token at Kubernetes TokenReview but does
 not immediately revoke it at this gateway. Use short lifetimes (600 seconds
 requested in the projection), account for issuer clock skew/expiry policy, and
 contain token exposure. Projected-token renewal is kubelet's responsibility;
-file-generation replacement is tested, actual kubelet renewal remains an
-in-cluster validation item.
+file-generation replacement is unit/contract tested, and the A3 acceptance suite
+observes actual kubelet renewal and a second creation after original-token expiry.
 
 ## Architecture and TLS
 
@@ -88,7 +88,10 @@ rotate server leaves; do not use an insecure verification bypass.
 
 ## Bootstrap and controller deployment
 
-`scripts/bootstrap-prerequisites.sh` configures issuer discovery from the cluster,
+`scripts/bootstrap-prerequisites.sh` delegates gateway provisioning to
+`scripts/bootstrap-openshell.sh`, the same gateway-only entry point used by Kind
+acceptance. It requires Python 3 in addition to kubectl/oc, Helm, jq and OpenSSL.
+It configures issuer discovery from the cluster,
 trusted issuer HTTPS, audience validation, no anonymous management, and no role
 checks. It uses the 0.1.12 chart at
 `oci://quay.io/ai-openshell/charts/openshell`. Gateway, supervisor and sandbox
@@ -114,7 +117,11 @@ not just the namespace. Discovery checks use anonymous impersonation, not the
 bootstrap administrator's credentials. Default issuer trust is the namespace's
 `kube-root-ca.crt`; override `OPENSHELL_ISSUER_CA_FILE` when the issuer HTTPS
 endpoint uses a different CA. Separately review issuer/JWKS reachability from
-the gateway network and any cross-origin JWKS allowlist required by the issuer.
+the gateway network. Bootstrap reads discovery through the authenticated
+Kubernetes API, requires HTTPS issuer/JWKS URLs, and pins only the advertised
+JWKS origin when it differs from the issuer origin. Kind commonly advertises
+a node API IP for JWKS and a Service DNS name for its issuer; the exact-origin
+allowlist permits this without disabling HTTPS trust or allowing arbitrary origins.
 
 Include `config/components/gateway-serviceaccount` in the deployment overlay
 (already enabled in `config/overlays/jrao-carewright`). It mounts:
@@ -176,7 +183,7 @@ Explicit anonymous development mode remains available only with
 `OPENSHELL_AUTH_MODE=none` **and** `OPENSHELL_DEV_INSECURE=1`; credential settings
 cannot silently be discarded. Bootstrap no longer provisions that mode.
 
-## Evidence and remaining A3 work
+## Evidence and A3 acceptance
 
 `scripts/test-gateway-serviceaccount.sh` downloads checksum-verified pinned native
 gateway/CLI binaries, renders the real Helm chart, and runs the production SDK
@@ -188,9 +195,13 @@ sandbox persistence and rollback, broad unrelated-SA access, and offline
 revocation limits. Role-enabled/unsafe-audience-mapping cases remain as regression
 evidence, not the selected gateway configuration.
 
-**A3 is not closed.** The native test creates an AgentSandbox CR but has no
-AgentSandbox controller/workload; it is not a running-sandbox lifecycle test.
-Full deployed-controller lifecycle, real in-namespace refusal probes in both
-OpenShift and Kind, actual kubelet renewal, shared Kind bootstrap, vendor image
-mirror availability, and Track B matrix evidence remain rollout work. Do not
-count the existing HTTP-only access-matrix probe as a gRPC authentication test.
+The [A3 acceptance suite](gateway-a3-acceptance.md) adds real in-namespace
+refusal Pods, deployed-controller failure status and successful running-sandbox
+lifecycle, actual kubelet renewal beyond original JWT expiry, finalizer cleanup,
+shared Kind/OpenShift gateway bootstrap and validated Track B evidence. The
+operator workflow runs it in a dedicated Kind job and retains its report.
+
+**A3 closure still requires environment evidence.** A Kind pass does not replace
+an OpenShift run or certify production mirror availability. See the acceptance
+guide for commands, report freshness/scope checks and cleanup. The accepted
+lack of gateway subject/role authorization is unchanged by these tests.

@@ -97,7 +97,7 @@ Ingester reviews likewise bind gate, round and a canonical hash of the hydrated 
 
 ## Access matrix
 
-Run [`tests/security/access-matrix.sh`](../tests/security/access-matrix.sh) from an operator workstation. Its results complement application tests; dry-run is not boundary verification.
+Run [`tests/security/access-matrix.sh`](../tests/security/access-matrix.sh) from an operator workstation. Its results complement application tests; dry-run is not boundary verification. Gateway rows consume a fresh, candidate/environment/namespace-bound report from the [A3 real-cluster acceptance suite](../carewright-operator/docs/gateway-a3-acceptance.md), not an HTTP status or network timeout.
 
 | Probe | Expected | OpenShift | Kind |
 | --- | --- | --- | --- |
@@ -126,7 +126,7 @@ All use is restricted to synthetic data within a boundary that passes the probes
 | Authenticated clinical attribution and audit | Configuration-default reviewer; synthetic demonstration only |
 | Workload identity and per-bucket users | Shared service-token Secret; no least-privilege claim after compromise of an authorized sandbox; scoped ODF credentials when Track A supplies them |
 | OpenShell gateway authentication-only authorization | December 11, 2026 decision: projected SA JWTs, trusted issuer/audience, empty admin/user role checks. Any valid matching identity has broad management authority; no SA allowlist. Offline validation does not revoke deleted-Pod tokens until expiry. Restrict token issuance, Pod creation, credential exposure and network access. |
-| OpenShell gateway TLS, privileged SCC, residual unauthenticated gateway callers | Operator bootstrap 0.1.12 enables server TLS and refuses anonymous management; bespoke controller mTLS reverted. Service proxy application routes and health remain distinct boundaries, legacy root deploy callers not migrated. Full OpenShift/Kind probes and A3 closure remain pending. |
+| OpenShell gateway TLS, privileged SCC, residual unauthenticated gateway callers | Operator bootstrap 0.1.12 enables server TLS and refuses anonymous management; bespoke controller mTLS reverted. Service proxy application routes and health remain distinct boundaries, legacy root deploy callers not migrated. Real-cluster A3 probes, shared bootstrap and Kind CI are implemented; per-environment evidence (including OpenShift) is required for closure. |
 | Ingress NetworkPolicies beyond the access matrix | Only the probed peer-workload boundary is claimed |
 | Medplum credential hygiene/exposure hardening | Declared EHR endpoint within the verified deployment; Medplum 5.1.27 PKCE branch does not validate the confidential client secret; PKCE and one-use codes remain enforced |
 | Client-facing error redaction and adversarial suite | Telemetry fixes are not a comprehensive response-redaction claim |

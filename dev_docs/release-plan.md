@@ -249,9 +249,13 @@ This accepts broad management access for any valid token with that issuer and
 audience; a dedicated audience is not a subject allowlist. Deleted-Pod tokens
 can remain valid at the gateway until JWT expiry. See the
 [operator auth contract](../carewright-operator/docs/openshell-controller-auth.md).
-Native gateway/CLI and API-server evidence is implemented in envtest CI; full
-OpenShift/Kind probes, shared Kind bootstrap and lifecycle acceptance are still
-pending. This decision does **not** mark A3 complete.
+Native gateway/CLI and API-server evidence is implemented in envtest CI. The
+[A3 real-cluster suite](../carewright-operator/docs/gateway-a3-acceptance.md) now
+adds shared Kind/OpenShift gateway bootstrap, in-namespace gRPC refusal,
+deployed-controller lifecycle/status, real kubelet renewal and Track B report
+validation, with a dedicated Kind CI job. Per-environment rollout evidence
+(particularly OpenShift) is still required; implemented tests do **not** alone
+mark A3 complete.
 
 #### A4 — Object storage on OpenShift: ODF (new, Nov 5)
 

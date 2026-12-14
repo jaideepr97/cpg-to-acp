@@ -211,3 +211,4 @@ deploy/.rendered/
 # Operator bootstrap shell libraries are source, not build output.
 !carewright-operator/scripts/lib/
 !carewright-operator/scripts/lib/*.sh
+/carewright-operator/test-results/

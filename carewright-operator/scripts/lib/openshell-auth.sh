@@ -5,6 +5,7 @@
 openshell_auth_values() {
   jq -n --arg release "$release" --arg ns "$namespace" \
     --arg issuer "$gateway_issuer" --arg audience "$gateway_audience" \
+    --argjson jwks_origins "${gateway_jwks_origins:-[]}" \
     --arg storage "$storage_class" --argjson uid "$run_uid" --argjson gid "$run_gid" \
     --argjson chart_pki "$([[ "$gateway_tls_mode" == chart ]] && echo true || echo false)" '
     {fullnameOverride: $release,
@@ -17,7 +18,7 @@ openshell_auth_values() {
        auth: {allowUnauthenticatedUsers: false},
        tls: {enableMtls: false, clientCaSecretName: "",
          certSecretName: ($release + "-server-tls"), clientTlsSecretName: ($release + "-client-tls")},
-       oidc: {issuer: $issuer, audience: $audience, rolesClaim: "roles",
+       oidc: {issuer: $issuer, audience: $audience, jwksAllowedOrigins: $jwks_origins, rolesClaim: "roles",
          adminRole: "", userRole: "", caConfigMapName: "carewright-openshell-issuer-ca"}},
      gatewayConfig: {"openshell.gateway.auth": {allow_unauthenticated_users: false},
        "openshell.gateway.mtls_auth": {enabled: false},
@@ -40,4 +41,21 @@ openshell_cli_credentials() {
       '{access_token:($token|rtrimstr("\n")),issuer:$issuer,client_id:"",client_credentials:false}' >"$directory/oidc_token.json" || return 1
     cp "$ca_file" "$directory/mtls/ca.crt"
   )
+}
+
+# Pin only the JWKS origin advertised by authenticated Kubernetes discovery.
+# Kind commonly advertises an API-server IP distinct from its issuer Service.
+openshell_oidc_origins() {
+  python3 - "$1" <<'PYORIGINS'
+import json, sys
+from urllib.parse import urlsplit
+metadata = json.load(open(sys.argv[1], encoding="utf-8"))
+def origin(value):
+    url = urlsplit(value)
+    if url.scheme != "https" or not url.hostname or url.username or url.password or url.query or url.fragment:
+        raise ValueError("issuer and JWKS metadata must use trusted HTTPS URLs")
+    return "https://" + url.netloc
+issuer, jwks = origin(metadata["issuer"]), origin(metadata["jwks_uri"])
+print(json.dumps([] if issuer == jwks else [jwks]))
+PYORIGINS
 }

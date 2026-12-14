@@ -15,10 +15,11 @@ The SandboxRequest controller defaults to `serviceaccount`; the
 See [controller authentication](openshell-controller-auth.md) for issuer metadata
 access, the authentication-only decision, replaceable server PKI, vendor-image
 mirrors, CLI use, migration precautions, and remaining A3 acceptance work.
-The new gateway path has native gateway/API-server tests, not a completed
-OpenShift/Kind runtime rollout.
+The gateway has native contract tests and a dedicated real-cluster
+[A3 acceptance suite](gateway-a3-acceptance.md), including Kind CI. OpenShift
+runtime acceptance remains a separate required run.
 
-The installer needs `oc`, `helm`, `jq`, `curl`, `openssl`, and cluster-admin
+The installer needs `oc`, `helm`, `jq`, `curl`, `openssl`, Python 3, and cluster-admin
 permissions. It checks for an OpenShift OVN-Kubernetes CNI, a default
 StorageClass, and a logged-in `oc` session. A different CNI is allowed only
 after independently verifying ingress **and** egress NetworkPolicy enforcement
@@ -86,6 +87,13 @@ config channel: review [Managed application security](managed-application-securi
 before deployment or upgrade. Set `OPERATOR_MANAGED_SECURITY=0` for legacy
 script-based application-key generation. External LLM/storage credentials are
 not skipped by this setting.
+
+Gateway provisioning is shared with Kind through `scripts/bootstrap-openshell.sh`.
+That gateway-only entry point requires an existing namespace, AgentSandbox CRD
+and default StorageClass; it does not install MinIO, SonataFlow or LLM profiles.
+It accepts `KUBECTL`, `KUBE_CONTEXT` and `OPENSHELL_PLATFORM=auto|kind|openshift`
+without changing the global context. Authenticated discovery metadata pins any
+cross-origin HTTPS JWKS origin exactly; Python 3 parses and validates those URLs.
 
 The script reuses compatible resources on rerun. It updates an existing
 `carewright-minio` profile if its credential declarations or MinIO SigV4
