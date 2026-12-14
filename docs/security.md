@@ -34,6 +34,7 @@ Use one EHR patient-identifier authority per writer deployment. The UI Route is 
 | --- | --- |
 | Writer launch | Exact `SMART_ISS_ALLOWLIST`; authorization code, S256 PKCE, one-time state and a browser nonce cookie |
 | Writer callback | Server-side token exchange and IPS read; token patient must match the Bundle patient identity; access token discarded |
+| Writer review launch (`/api/v1/launch/review`) | Same launch and callback checks and the same patient-scoped session; starts no run and reads no IPS. In place of the IPS read, a count-only search under the user's token (`Patient?_id={id}&_summary=count`) must report exactly one patient, so the EHR's access rules still decide who gets a session and no patient fields are returned. The launch kind is fixed by the route and held in the one-time launch state, so no query parameter can change it; a writer without the route answers 404 |
 | Writer browser reads | Server-side patient session; run metadata enforces patient/issuer scope; a published CarePlan is readable only by a session whose patient and issuer equal those in its signed approval record (the bundle's own subject is a bundle-local reference and is not consulted) |
 | Writer review, cancel and logout | Session plus `X-CSRF-Token`; Origin/Referer checked when supplied |
 | Ingester launch | Ten-minute, single-use operator link minted by a token-protected admin route |
@@ -96,13 +97,14 @@ Ingester reviews likewise bind gate, round and a canonical hash of the hydrated 
 
 ## Access matrix
 
-Run [`tests/security/access-matrix.sh`](../tests/security/access-matrix.sh) from an operator workstation. Its results complement application tests; dry-run is not boundary verification.
+Run [`tests/security/access-matrix.sh`](../tests/security/access-matrix.sh) from an operator workstation. Its results complement application tests; dry-run is not boundary verification. Gateway rows consume a fresh, candidate/environment/namespace-bound report from the [A3 real-cluster acceptance suite](../carewright-operator/docs/gateway-a3-acceptance.md), not an HTTP status or network timeout.
 
 | Probe | Expected | OpenShift | Kind |
 | --- | --- | --- | --- |
 | Other-namespace pod → private Service DNS and backing pod IP | Refused/timeout within five seconds | Pending environment | Pending environment |
 | Unlabelled application-namespace pod → same targets | Refused, or explicitly declared namespace-wide accepted target | Pending environment | Pending environment |
-| Same pod → unauthenticated gateway sandbox creation | HTTP authentication refusal; network refusal alone insufficient | Pending A3/environment | Pending A3/environment |
+| Same pod → unauthenticated gateway sandbox creation | gRPC Unauthenticated (16); network refusal alone insufficient | Pending A3/environment | Pending A3/environment |
+| Controller → authenticated gateway sandbox creation | Successful deployed-controller lifecycle; native test only proves CR persistence | Pending A3/environment | Pending A3/environment |
 | Operator → both UIs and ingester launch/session | UI and health 200; minted link creates operator session | Pending environment | Pending environment |
 | Outside unauthenticated protected BFF routes/notifications/config | Session 401; notification 401/503; config 404 | Pending environment | Pending environment |
 | Public exposure enumeration | Only both UIs and declared Medplum entries | Pending environment | Pending environment |
@@ -123,7 +125,8 @@ All use is restricted to synthetic data within a boundary that passes the probes
 | OIDC and user role matrix | Patient/operator session authorization only; no named-user role claim |
 | Authenticated clinical attribution and audit | Configuration-default reviewer; synthetic demonstration only |
 | Workload identity and per-bucket users | Shared service-token Secret; no least-privilege claim after compromise of an authorized sandbox; scoped ODF credentials when Track A supplies them |
-| OpenShell gateway TLS, privileged SCC, residual unauthenticated gateway callers | Conditional on successful boundary probes; A3 controller authentication remains required |
+| OpenShell gateway authentication-only authorization | December 11, 2026 decision: projected SA JWTs, trusted issuer/audience, empty admin/user role checks. Any valid matching identity has broad management authority; no SA allowlist. Offline validation does not revoke deleted-Pod tokens until expiry. Restrict token issuance, Pod creation, credential exposure and network access. |
+| OpenShell gateway TLS, privileged SCC, residual unauthenticated gateway callers | Operator bootstrap 0.1.12 enables server TLS and refuses anonymous management; bespoke controller mTLS reverted. Service proxy application routes and health remain distinct boundaries, legacy root deploy callers not migrated. Real-cluster A3 probes, shared bootstrap and Kind CI are implemented; per-environment evidence (including OpenShift) is required for closure. |
 | Ingress NetworkPolicies beyond the access matrix | Only the probed peer-workload boundary is claimed |
 | Medplum credential hygiene/exposure hardening | Declared EHR endpoint within the verified deployment; Medplum 5.1.27 PKCE branch does not validate the confidential client secret; PKCE and one-use codes remain enforced |
 | Client-facing error redaction and adversarial suite | Telemetry fixes are not a comprehensive response-redaction claim |

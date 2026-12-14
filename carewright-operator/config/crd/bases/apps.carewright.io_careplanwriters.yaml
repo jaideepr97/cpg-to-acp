@@ -1005,11 +1005,13 @@ spec:
                       SandboxRequests.
                     properties:
                       endpoint:
-                        description: Endpoint is the URL of an OpenShell gateway.
+                        description: Endpoint, when set, must match the controller
+                          administrator-configured gateway URL.
                         type: string
                       insecure:
-                        description: Insecure permits plaintext HTTP or skips certificate
-                          verification for HTTPS.
+                        description: |-
+                          Insecure is accepted only for explicitly configured anonymous HTTP development gateways.
+                          Deprecated: it never disables HTTPS certificate verification.
                         type: boolean
                       name:
                         description: |-
@@ -1149,6 +1151,15 @@ spec:
                     type: string
                   scopes:
                     type: string
+                  writeTargetIssuers:
+                    description: |-
+                      WriteTargetIssuers lists the SMART issuers whose patient ids are valid in
+                      the configured FHIR target. Both the BFF and the fhir-server receive the
+                      same value as ACP_WRITE_TARGET_ISSUERS. Leave empty when no SMART issuer
+                      writes to the FHIR target; the write gate then refuses SMART approvals.
+                    items:
+                      type: string
+                    type: array
                 type: object
               ui:
                 description: UI serves the Care Plan Writer web application.

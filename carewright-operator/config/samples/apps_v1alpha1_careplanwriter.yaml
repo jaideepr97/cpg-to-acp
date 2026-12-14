@@ -18,13 +18,14 @@ spec:
     credentials:
       secretRef: {name: smart-client-credentials}
     issAllowlist: [https://ehr.example.test/fhir/R4/]
+    writeTargetIssuers: [https://ehr.example.test/fhir/R4/]
     publicOrigin: https://writer.example.test
     redirectURI: https://writer.example.test/api/v1/launch/callback
     scopes: launch openid fhirUser patient/*.read user/Practitioner.read
   sandbox:
     gateway:
-      endpoint: http://openshell.openshell.svc.cluster.local:8080
-      insecure: true
+      endpoint: https://openshell.openshell.svc.cluster.local:8080
+      insecure: false
     workspace: default
   artifactStore:
     managed:
@@ -49,7 +50,6 @@ spec:
     modelCardURL: ""
     reviewer:
       display: Demo Clinician
-      reference: Practitioner/demo-clinician
       identifierSystem: ""
       identifierValue: ""
   patientData:

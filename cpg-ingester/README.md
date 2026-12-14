@@ -19,6 +19,17 @@ Phase 2 — Generation (parallel with adversarial review):
 
 See `dev_docs/design/cpg-ingester-design.md` for the full design rationale.
 
+## Recommendation extraction
+
+The extractor uses the measured compact V23 prompt, including source applicability,
+clinical purpose, supplied referenced qualifiers, abbreviation expansion and page
+preservation. See [integration evidence and limits](../dev_docs/evaluations/recommendation-extractor-v23.md)
+for its exact identity, checks and frozen evaluator handoff. The
+[benchmark comparison](../dev_docs/evaluations/recommendation-extractor-v23.md#measured-evidence-and-open-findings) records
+19.0% more total tokens than the upstream prompt (12.6% fewer than V20), with one remaining inclusive-age omission and
+six type disagreements. Selection does not establish reviewer detection, repair
+of those findings or pipeline release readiness.
+
 ## Outputs
 
 1. **DMN decision tables** — Computable logic extracted from clinical decision algorithms, delivered to acp-writer's Drools/Kogito decision service (DMN 1.4).
@@ -95,6 +106,45 @@ Each run writes to an output directory (`output/<run-id>/`):
 | `escalated-items.json` | Items needing human review (if any) |
 | `delivery-status.json` | API delivery results |
 | `run-summary.json` | Overall run summary |
+
+### Delivery to the care plan writer
+
+Delivery publishes the reviewed artifacts to `cpg-artifacts/published/<cpg-id>/`
+and returns a manifest. The SonataFlow orchestrator performs the downstream
+notification when `ACP_WRITER_BFF_URL` is set; the ingester itself never calls
+the writer.
+
+Published layout:
+
+| Key | Contents |
+|---|---|
+| `metadata.json` | `CPGMetadata` (stamped with `CONTRACT_VERSION`) |
+| `dmn/<slug>-<12-hex>.dmn` | One DMN model per decision; the suffix is a digest of the model name and section |
+| `recommendations.json` | `RecommendationBundle` with `source_cpg` and the contract version |
+| `bpmn/<template-id>/<version>.template.json` | Automation template |
+| `bpmn/<template-id>/<version>.bpmn` | Compiled BPMN |
+| `assembly-report.json`, `escalated-items.json` | Integrity and escalation reports when present |
+
+Every object key is checked against the declared character set before a store
+call: `/`-separated segments of `[A-Za-z0-9][A-Za-z0-9._-]*` (helpers
+`validate_object_key` and `safe_object_name` in
+`cpg_contracts.artifact_paths`). An upload is stored under
+`uploads/<upload-id>/<safe-file-name>`. A `cpg_id` outside
+`[A-Za-z0-9][A-Za-z0-9._-]{0,127}` fails delivery with `invalid-cpg-id`.
+Metadata that does not satisfy the contract fails with `invalid-metadata`.
+
+Delivery also carries the model identity the writer uses: each published DMN
+artifact records its `model_id` (the DMN root id). A decision model whose id is
+already owned by a different CPG is escalated during assembly with
+`duplicate-decision-model-id` and is **not** published; if such a model reached
+the writer, its registry rejects the upload with `decision-model-id-collision`.
+
+When the downstream notification fails, the run is not failed. The orchestrator
+records `notificationWarning`/`notificationResult`, and the BFF surfaces them as
+**run warnings** on the run detail: either "artifacts were not automatically
+loaded into the care plan writer" or the list of artifacts the writer rejected
+(`<kind>:<code>`). The published artifacts remain valid and can be loaded with
+`deploy/load-published-artifacts.sh`.
 
 Decision model IDs are stable slugs of the manifest decision name (for example,
 `Treatment Recommendation` becomes `treatment-recommendation`). The same ID is
